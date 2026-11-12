@@ -1,0 +1,23 @@
+# Build outputs & packaged artifacts
+build/
+*.o
+*.obj
+*.res
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.dll
+*.aimppack
+*.zip
+
+# Third-party AIMP SDK if placed inside repo root
+SDK/
+
+# IDE & OS temporary files
+.vs/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+

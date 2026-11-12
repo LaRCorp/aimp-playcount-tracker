@@ -1,0 +1,38 @@
+/*
+ * PlayCount Tracker - Play count and listening analytics plugin for AIMP
+ * Copyright (C) 2026 LaRevole
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 3,0,0,0
+ PRODUCTVERSION 3,0,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "LaRevole\0"
+            VALUE "FileDescription", "PlayCount Tracker Plugin for AIMP\0"
+            VALUE "FileVersion", "3.0.0.0\0"
+            VALUE "InternalName", "PlayCountPlugin\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 LaRevole (GPL-3.0-or-later)\0"
+            VALUE "OriginalFilename", "PlayCountPlugin.dll\0"
+            VALUE "ProductName", "PlayCount Tracker\0"
+            VALUE "ProductVersion", "3.0.0.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+

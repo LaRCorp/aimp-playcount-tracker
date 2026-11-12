@@ -1,0 +1,124 @@
+# PlayCount Tracker for AIMP
+
+> **[Читать на русском](README.ru.md)**
+
+**PlayCount Tracker** is a native C++ / Win32 plugin for **AIMP** (x86 & x64) that tracks accurate track play counts, real listening duration, skips, and chronological playback history, with full backward compatibility with earlier `PlayCount.dat` databases (`PLDB` v1 & `PLD2` v2).
+
+- **Author:** LaRevole
+- **License:** [GNU General Public License v3.0 (GPL-3.0-or-later)](LICENSE)
+- **Target API:** AIMP SDK v6.00 (compatible with AIMP 5.40+ / 6.x, 32-bit & 64-bit)
+
+---
+
+## Key Features
+
+### Accurate Playback Tracking
+- **Pause- & Seek-Immune Timer:** Measures actual time spent in `PLAYING` state (`GetTickCount64`), avoiding false counts when paused or scrubbing through a track.
+- **Flexible Counting Rules:** Configurable minimum listening threshold in seconds (`MinSeconds`, default `15s`) and/or percentage (`MinPercent`, default `50%`) combined via `OR` or `AND` mode, with a safety floor (`5s`, or `80%` of duration for short tracks under 5s).
+- **Skip & Partial Time Tracking:** Optionally tracks skips (`>= 3s` listened before stopping/switching) and accumulates partial listening duration even for unfinished tracks.
+- **Consecutive Repeats & Internet Radio:** Toggleable repeat counting (`CountRepeats`) and optional internet radio subtrack tracking (`TrackRadio`, stored under `radio://Artist - Title`).
+- **Milestone Toast Notifications:** Optional AIMP notification toast at milestone play counts (`10`, `25`, `50`, `100`, `250`, `500`, `750`, ...).
+- **Optional File Tag Sync:** Legacy write-back of play count / last-played properties to AIMP's file tag editor (`WriteFileTags`, disabled by default so audio files stay untouched).
+
+### Dark Statistics & Analytics Window (`Ctrl+Shift+P`)
+- **4 Interactive Views (Virtual `ListView`):**
+  - **Tracks:** Ranked list with Artist — Title, Album, Plays, Skips, Listen Time, Length, and Last Played date.
+  - **Artists:** Aggregated tracks count, total plays, total listening time, average plays per track, and last played date.
+  - **Albums:** Artist — Album aggregation with track counts, plays, listening time, and last played date.
+  - **History:** Chronological log of play and skip events (`PLH1`).
+- **Period Filter:** `All Time`, `Today`, `Last 7 Days`, `Last 30 Days`, `Last Year`.
+- **Live Debounced Search & Sorting:** Filter by artist, title, album, genre, or path across tabs; click column headers to sort; double-click tracks to play or double-click artists/albums to drill down.
+- **Context Menu Actions:** Play track directly in AIMP, add to active playlist, open containing folder in Explorer, edit play count manually, or remove an entry.
+- **One-Click Playlist Creation:** Generate a **Top-50** playlist (or an artist playlist) directly inside AIMP via `IAIMPServicePlaylistManager`.
+- **Tools & Data Maintenance:**
+  - Export full database to **CSV (UTF-8 with BOM)** or **JSON**
+  - **Sync from AIMP Music Library** (`IAIMPServiceMusicLibrary`) to import missing metadata and existing ML play counts (keeps `max(local, ML)`)
+  - **Relink Moved Files** (automatic smart relink by folder/filename + duration, or manual folder scan)
+  - **Clean Missing Files** (removes dead local entries while preserving remote/radio schemes)
+  - Manual backup & full reset
+
+### Native AIMP Integration
+- **AIMP Options Dialog (`Settings -> Plugins -> PlayCount Tracker`):** All settings live natively in AIMP Options and persist in AIMP's config service (`PlayCountTracker\*`).
+- **Bilingual UI (English & Russian):** Automatically follows AIMP UI language (`IAIMPServiceMUI`) or Windows UI language, with manual override (`Auto` / `English` / `Russian`).
+- **Menus & Hotkeys:** Accessible from AIMP `Utilities -> PlayCount Tracker — Statistics`, playlist item context menu (`Show Track PlayCount Stats`), Plugins settings button, and customizable hotkey (`Ctrl+Shift+P` by default).
+
+---
+
+## Database & Backward Compatibility
+
+The database is stored in AIMP's profile directory:
+```text
+%APPDATA%\AIMP\PlayCount.dat
+```
+
+- **Zero-Loss Upgrade Migration:**
+  - Reads legacy `PLDB` (v1) and `PLD2` (v2) files transparently and migrates them to **`PLD3` (v3)** + trailing `PLH1` history block.
+  - Before writing the first converted `PLD3` file, automatically preserves a one-time legacy backup (`PlayCount.dat.v1.bak` or `PlayCount.dat.v2.bak`).
+  - Performs **atomic writes** (temp file + `FlushFileBuffers` + `MoveFileExW` with write-through) and keeps a rolling `PlayCount.dat.bak` fallback that recovers automatically if the primary file is ever damaged.
+  - Unicode-safe path normalization (`CharLowerBuffW`) prevents duplicate entries when file paths differ only by slash direction or Cyrillic/Unicode casing (merging duplicate counts cleanly on load).
+
+---
+
+## Installation
+
+### Recommended: AIMP Add-on Package (`.aimppack`)
+1. Download `PlayCountPlugin.aimppack` from [GitHub Releases](https://github.com/LaRCorp/aimp-playcount-tracker/releases).
+2. Open AIMP -> **Preferences (`Ctrl+P`) -> Plugins -> Install...**.
+3. Select `PlayCountPlugin.aimppack` and restart AIMP if prompted.
+
+> **Upgrading from an older manual install (`Plugins\PlayCountPlugin\PlayCountPlugin.dll` without `x64\`):**  
+> On 64-bit AIMP, if an older 64-bit `PlayCountPlugin.dll` was manually placed directly in the plugin root folder and is currently loaded by AIMP, Windows locks it while AIMP is running. In that case, close AIMP completely and either install after closing/removing the old DLL or extract the matching architecture DLL directly into `Plugins\PlayCountPlugin\PlayCountPlugin.dll`.
+
+Your existing `%APPDATA%\AIMP\PlayCount.dat` is preserved and automatically backed up on first save.
+
+---
+
+## Building from Source
+
+### Prerequisites
+- **AIMP SDK** (v6.00+ C++ headers, available from [aimp.ru](https://www.aimp.ru/))
+- **Compiler (choose one):**
+  - Visual Studio 2022 / 2026 (or VS Build Tools) with C++ x86/x64 toolset & Windows SDK (for MSVC `build_msvc.bat`)
+  - MinGW-w64 / MSYS2 `g++` + `windres` (for `Makefile`)
+
+### SDK Placement
+Place the downloaded AIMP SDK directory in one of these locations (or point `AIMP_SDK` to it):
+- `../SDK` (alongside the cloned repository folder)
+- `./SDK` (inside the repository root, ignored by `.gitignore`)
+- Or set environment variable `AIMP_SDK=C:\Path\To\AIMP_SDK`
+
+### Build with MSVC (x64 + x86 + `.aimppack`)
+```bat
+build_msvc.bat
+```
+Outputs:
+- `PlayCountPlugin.dll` & `build\x64\PlayCountPlugin.dll` (64-bit)
+- `build\x86\PlayCountPlugin.dll` (32-bit)
+- `PlayCountPlugin.aimppack` (installable AIMP package containing both architectures)
+
+### Build with MinGW (`Makefile`)
+```sh
+make
+# or with explicit SDK path:
+make AIMP_SDK=/path/to/AIMP_SDK
+```
+
+---
+
+## Project Structure
+- `PlayCountPlugin.h/.cpp` — AIMP plugin lifecycle, message hook, player/config/MUI/menu/action/ML/playlist integration
+- `PlayCountDatabase.h/.cpp` — Thread-safe database (`PLDB`/`PLD2`/`PLD3` + `PLH1`), atomic persistence, relink, analytics, CSV/JSON export
+- `PlayCountDialog.h/.cpp` — Dark-themed Win32 statistics dialog with virtual `ListView`, tabs, search, context & tools menus
+- `PlayCountOptionsFrame.h/.cpp` — Native AIMP `IAIMPOptionsDialogFrame` settings page
+- `PlayCountSettings.h` — Settings structure and bounds validation
+- `PlayCountPlugin.def` / `PlayCountPlugin.rc` — DLL export (`AIMPPluginGetHeader`) and Win32 `VERSIONINFO` resource
+- `build_msvc.bat` / `Makefile` — Multi-arch MSVC packager and MinGW build script
+
+---
+
+## License
+
+This plugin is free software: you can redistribute it and/or modify it under the terms of the **GNU General Public License v3.0 or later** — see the [LICENSE](LICENSE) file for details.
+
+> **Note on AIMP SDK:** The AIMP SDK headers are copyrighted by Artem Izmaylov ([aimp.ru](https://www.aimp.ru/)) and are not redistributed in this repository; fetch the SDK separately when building from source.
+
