@@ -21,11 +21,12 @@
 - **Optional File Tag Sync:** Legacy write-back of play count / last-played properties to AIMP's file tag editor (`WriteFileTags`, disabled by default so audio files stay untouched).
 
 ### Dark Statistics & Analytics Window (`Ctrl+Shift+P`)
-- **4 Interactive Views (Virtual `ListView`):**
+- **5 Interactive Views:**
   - **Tracks:** Ranked list with Artist — Title, Album, Plays, Skips, Listen Time, Length, and Last Played date.
   - **Artists:** Aggregated tracks count, total plays, total listening time, average plays per track, and last played date.
   - **Albums:** Artist — Album aggregation with track counts, plays, listening time, and last played date.
   - **History:** Chronological log of play and skip events (`PLH1`).
+  - **Activity (GDI+ Calendar):** Flicker-free double-buffered FACEIT / GitHub-style 53-week × 7-day (`Mon–Sun`) daily contribution calendar in a dark-red palette (`#2D2D2D` .. `#D32F2F`) with clear month headers (`Jan`–`Dec`), weekday axis, today marker, `PLH1` + legacy `LastPlayDate` fallback, custom dark GDI+ hover tooltip with full date & play count, and click-to-filter tracks played on that exact date.
 - **Period Filter:** `All Time`, `Today`, `Last 7 Days`, `Last 30 Days`, `Last Year`.
 - **Live Debounced Search & Sorting:** Filter by artist, title, album, genre, or path across tabs; click column headers to sort; double-click tracks to play or double-click artists/albums to drill down.
 - **Context Menu Actions:** Play track directly in AIMP, add to active playlist, open containing folder in Explorer, edit play count manually, or remove an entry.
@@ -108,7 +109,8 @@ make AIMP_SDK=/path/to/AIMP_SDK
 ## Project Structure
 - `PlayCountPlugin.h/.cpp` — AIMP plugin lifecycle, message hook, player/config/MUI/menu/action/ML/playlist integration
 - `PlayCountDatabase.h/.cpp` — Thread-safe database (`PLDB`/`PLD2`/`PLD3` + `PLH1`), atomic persistence, relink, analytics, CSV/JSON export
-- `PlayCountDialog.h/.cpp` — Dark-themed Win32 statistics dialog with virtual `ListView`, tabs, search, context & tools menus
+- `PlayCountDialog.h/.cpp` — Dark-themed Win32 statistics dialog with virtual `ListView`, tabs, search, context & tools menus, and double-buffered heatmap host
+- `HeatmapRenderer.h/.cpp` — Native GDI+ 53-week × 7-day daily activity calendar renderer with month/weekday axes, dark date tooltip, and hit-testing
 - `PlayCountOptionsFrame.h/.cpp` — Native AIMP `IAIMPOptionsDialogFrame` settings page
 - `PlayCountSettings.h` — Settings structure and bounds validation
 - `PlayCountPlugin.def` / `PlayCountPlugin.rc` — DLL export (`AIMPPluginGetHeader`) and Win32 `VERSIONINFO` resource

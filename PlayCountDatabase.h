@@ -9,6 +9,7 @@
 #define PlayCountDatabaseH
 
 #include <windows.h>
+#include <array>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -133,6 +134,38 @@ struct TRelinkReport
     }
 };
 
+struct THeatmapDayCell
+{
+    int  Year;
+    int  Month;      // 1..12
+    int  Day;        // 1..31
+    int  DayOfWeek;  // 0 = Mon .. 6 = Sun
+    int  Count;
+    bool InRange;    // false for future days after today in the last week column
+    bool IsToday;
+
+    THeatmapDayCell()
+        : Year(0), Month(0), Day(0), DayOfWeek(0), Count(0), InRange(false), IsToday(false)
+    {
+    }
+};
+
+struct TActivityCalendar
+{
+    static const int NUM_WEEKS = 53;
+    std::array<std::array<THeatmapDayCell, 7>, NUM_WEEKS> Cells; // [weekCol 0..52][monSunDay 0..6]
+    int TotalPlays;
+    int ActiveDays;
+    int MaxDayPlays;
+    int PeakWeek;
+    int PeakDay;
+
+    TActivityCalendar()
+        : TotalPlays(0), ActiveDays(0), MaxDayPlays(0), PeakWeek(-1), PeakDay(-1)
+    {
+    }
+};
+
 class TPlayCountDatabase
 {
 public:
@@ -226,6 +259,12 @@ public:
     void   GetTopTracks(int N, std::vector<TPlayEntry>& Out);
     void   GetTopArtists(int N, std::vector<ArtistStat>& Out, int DaysBack = 0);
     void   GetTopAlbums(int N, std::vector<AlbumStat>& Out, int DaysBack = 0);
+
+    // 53-week x 7-day daily activity calendar (FACEIT/GitHub style) ending today
+    void   GetActivityCalendar(int DaysBack, const wchar_t* SearchQuery, TActivityCalendar& Out);
+    void   GetTracksForDate(int Year, int Month, int Day,
+                            const wchar_t* SearchQuery,
+                            std::vector<TPlayEntry>& Out);
 
 private:
     int  FindEntry(const wchar_t* URI);

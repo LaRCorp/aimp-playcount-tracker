@@ -30,6 +30,7 @@ enum
     IDC_TAB_ARTISTS,
     IDC_TAB_ALBUMS,
     IDC_TAB_HISTORY,
+    IDC_TAB_HEATMAP,
     IDC_COMBO_PERIOD,
     IDC_EDIT_SEARCH,
     IDC_BTN_CLEAR_SEARCH,
@@ -37,8 +38,11 @@ enum
     IDC_BTN_TOOLS,
     IDC_BTN_REFRESH,
     IDC_BTN_CLOSE,
-    IDC_LISTVIEW
+    IDC_LISTVIEW,
+    IDC_HEATMAP
 };
+
+#define WM_APP_HEATMAP_CLICK (WM_APP + 101)
 
 // Context & Tools menu command IDs
 enum
@@ -141,6 +145,7 @@ static bool ContainsIgnoreCase(const std::wstring& Haystack, const std::wstring&
 TPlayCountDialog::TPlayCountDialog(TPlayCountPlugin* Plugin)
     : FHWnd(NULL)
     , FListView(NULL)
+    , FHeatmapWnd(NULL)
     , FHeader(NULL)
     , FStaticTotal(NULL)
     , FStaticSub(NULL)
@@ -158,13 +163,26 @@ TPlayCountDialog::TPlayCountDialog(TPlayCountPlugin* Plugin)
     , FAltBrush(NULL)
     , FHeaderBrush(NULL)
     , FCtrlBrush(NULL)
+    , FGdiplusToken(0)
+    , FGdiplusInitialized(false)
+    , FHeatmapMemDC(NULL)
+    , FHeatmapDib(NULL)
+    , FHeatmapOldBmp(NULL)
+    , FHeatmapDibBits(NULL)
+    , FHeatmapBufW(0)
+    , FHeatmapBufH(0)
+    , FHeatmapNeedsRedraw(true)
+    , FMouseTracking(false)
     , FPlugin(Plugin)
     , FActiveTab(TAB_TRACKS)
     , FPeriodIndex(0)
+    , FHeatmapDateYear(0)
+    , FHeatmapDateMonth(0)
+    , FHeatmapDateDay(0)
     , FSortColumn(3) // Plays column by default
     , FSortAscending(false)
 {
-    for (int i = 0; i < 4; i++) FTabBtns[i] = NULL;
+    for (int i = 0; i < 5; i++) FTabBtns[i] = NULL;
     FDispBuf[0] = L'\0';
 }
 
@@ -172,20 +190,25 @@ TPlayCountDialog::~TPlayCountDialog()
 {
     if (FHWnd && IsWindow(FHWnd))
         DestroyWindow(FHWnd);
+    UnregisterClassW(L"PlayCountHeatmapCtrl", g_hInst);
     UnregisterClassW(L"PlayCountStatsWnd", g_hInst);
 }
 
 void TPlayCountDialog::Show(HWND ParentWindow, const wchar_t* InitialFilter)
 {
     if (InitialFilter)
+    {
         FSearchQuery = InitialFilter;
+        FHeatmapDateYear = 0;
+        FHeatmapDateMonth = 0;
+        FHeatmapDateDay = 0;
+    }
 
     if (FHWnd && IsWindow(FHWnd))
     {
         if (InitialFilter && FEditSearch)
         {
-            FActiveTab = TAB_TRACKS;
-            SetupColumnsForTab();
+            SwitchTab(TAB_TRACKS, true);
             SetWindowTextW(FEditSearch, InitialFilter);
             PopulateData();
         }
@@ -195,6 +218,13 @@ void TPlayCountDialog::Show(HWND ParentWindow, const wchar_t* InitialFilter)
         return;
     }
 
+    if (!FGdiplusInitialized)
+    {
+        Gdiplus::GdiplusStartupInput gsi;
+        if (Gdiplus::GdiplusStartup(&FGdiplusToken, &gsi, NULL) == Gdiplus::Ok)
+            FGdiplusInitialized = true;
+    }
+
     INITCOMMONCONTROLSEX icex = { sizeof(INITCOMMONCONTROLSEX), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icex);
 
@@ -202,6 +232,17 @@ void TPlayCountDialog::Show(HWND ParentWindow, const wchar_t* InitialFilter)
     FAltBrush    = CreateSolidBrush(C_BG_ALT);
     FHeaderBrush = CreateSolidBrush(C_HEADER_BG);
     FCtrlBrush   = CreateSolidBrush(C_CTRL_BG);
+
+    WNDCLASSEXW hwc = {0};
+    hwc.cbSize        = sizeof(WNDCLASSEXW);
+    hwc.style         = CS_HREDRAW | CS_VREDRAW;
+    hwc.lpfnWndProc   = HeatmapWndProc;
+    hwc.cbWndExtra    = sizeof(LONG_PTR);
+    hwc.hInstance     = g_hInst;
+    hwc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    hwc.hbrBackground = NULL; // Double-buffered in WM_PAINT
+    hwc.lpszClassName = L"PlayCountHeatmapCtrl";
+    RegisterClassExW(&hwc);
 
     WNDCLASSEXW wc = {0};
     wc.cbSize        = sizeof(WNDCLASSEXW);
@@ -225,7 +266,7 @@ void TPlayCountDialog::Show(HWND ParentWindow, const wchar_t* InitialFilter)
 
     FHWnd = CreateWindowExW(0, L"PlayCountStatsWnd", L"PlayCount Tracker",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        CW_USEDEFAULT, CW_USEDEFAULT, 920, 600,
+        CW_USEDEFAULT, CW_USEDEFAULT, 960, 620,
         ParentWindow, NULL, g_hInst, this);
 
     if (!FHWnd)
@@ -290,8 +331,8 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
     case WM_GETMINMAXINFO:
     {
         MINMAXINFO* mmi = (MINMAXINFO*)lParam;
-        mmi->ptMinTrackSize.x = 680;
-        mmi->ptMinTrackSize.y = 420;
+        mmi->ptMinTrackSize.x = 760;
+        mmi->ptMinTrackSize.y = 440;
         return 0;
     }
 
@@ -324,7 +365,7 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
     case WM_DRAWITEM:
     {
         LPDRAWITEMSTRUCT dis = (LPDRAWITEMSTRUCT)lParam;
-        if (dis && dis->CtlID >= IDC_TAB_TRACKS && dis->CtlID <= IDC_TAB_HISTORY)
+        if (dis && dis->CtlID >= IDC_TAB_TRACKS && dis->CtlID <= IDC_TAB_HEATMAP)
         {
             OnDrawTabButton(dis);
             return TRUE;
@@ -340,10 +381,17 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
             if (FEditSearch)
                 GetWindowTextW(FEditSearch, buf, 256);
             FSearchQuery = buf;
-            ApplyFilterAndSort();
+            if (FActiveTab == TAB_HEATMAP || (FActiveTab == TAB_TRACKS && FHeatmapDateYear > 0))
+                PopulateData();
+            else
+                ApplyFilterAndSort();
             return 0;
         }
         break;
+
+    case WM_APP_HEATMAP_CLICK:
+        OnHeatmapCellClick((int)wParam, (int)lParam);
+        return 0;
 
     case WM_COMMAND:
         OnCommand(LOWORD(wParam), HIWORD(wParam), (HWND)lParam);
@@ -625,33 +673,38 @@ void TPlayCountDialog::OnCreate()
         10, 32, rc.right - 20, 18, FHWnd, NULL, g_hInst, NULL);
     setUI(FStaticSub);
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
     {
         FTabBtns[i] = CreateWindowW(L"BUTTON", L"",
             WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            10 + i * 98, 56, 94, 26,
+            10 + i * 94, 56, 90, 26,
             FHWnd, (HMENU)(INT_PTR)(IDC_TAB_TRACKS + i), g_hInst, NULL);
     }
 
     FComboPeriod = CreateWindowW(L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-        420, 56, 130, 160, FHWnd, (HMENU)IDC_COMBO_PERIOD, g_hInst, NULL);
+        490, 56, 130, 160, FHWnd, (HMENU)IDC_COMBO_PERIOD, g_hInst, NULL);
     setUI(FComboPeriod);
 
     FEditSearch = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-        558, 57, 220, 24, FHWnd, (HMENU)IDC_EDIT_SEARCH, g_hInst, NULL);
+        628, 57, 220, 24, FHWnd, (HMENU)IDC_EDIT_SEARCH, g_hInst, NULL);
     setUI(FEditSearch);
 
     FBtnClearSearch = CreateWindowW(L"BUTTON", L"×",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        782, 57, 24, 24, FHWnd, (HMENU)IDC_BTN_CLEAR_SEARCH, g_hInst, NULL);
+        852, 57, 24, 24, FHWnd, (HMENU)IDC_BTN_CLEAR_SEARCH, g_hInst, NULL);
     setUI(FBtnClearSearch);
 
     FListView = CreateWindowW(WC_LISTVIEWW, NULL,
         WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_OWNERDATA | LVS_SHOWSELALWAYS,
         10, 88, rc.right - 20, rc.bottom - 132,
         FHWnd, (HMENU)IDC_LISTVIEW, g_hInst, NULL);
+
+    FHeatmapWnd = CreateWindowW(L"PlayCountHeatmapCtrl", NULL,
+        WS_CHILD, // Initially hidden until Activity tab selected
+        10, 88, rc.right - 20, rc.bottom - 132,
+        FHWnd, (HMENU)IDC_HEATMAP, g_hInst, this);
 
     if (FListView)
     {
@@ -702,22 +755,19 @@ void TPlayCountDialog::OnSize()
     if (FStaticSub)   MoveWindow(FStaticSub, 10, 32, w - 20, 18, TRUE);
 
     int x = 10;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
     {
-        if (FTabBtns[i]) MoveWindow(FTabBtns[i], x, 56, 94, 26, TRUE);
-        x += 98;
+        if (FTabBtns[i]) MoveWindow(FTabBtns[i], x, 56, 90, 26, TRUE);
+        x += 94;
     }
 
     int rightEdge = w - 10;
     int clearW = 24;
-    int periodW = 135;
-    int searchX = x + 10;
+    int periodW = 124;
+    int searchX = x + 6;
     int searchW = rightEdge - clearW - 4 - periodW - 8 - searchX;
-    if (searchW < 110) searchW = 110;
+    if (searchW < 90) searchW = 90;
 
-    if (FComboPeriod)
-        MoveWindow(FComboPeriod, rightEdge - periodW - clearW - 8 - searchW - 8, 56, periodW, 160, TRUE);
-    // Keep Period on left of Search cleanly
     int pX = rightEdge - clearW - 4 - searchW - 8 - periodW;
     if (pX < x + 6)
     {
@@ -729,7 +779,8 @@ void TPlayCountDialog::OnSize()
     if (FEditSearch)     MoveWindow(FEditSearch, pX + periodW + 8, 57, searchW, 24, TRUE);
     if (FBtnClearSearch) MoveWindow(FBtnClearSearch, rightEdge - clearW, 57, clearW, 24, TRUE);
 
-    if (FListView) MoveWindow(FListView, 10, 88, w - 20, h - 132, TRUE);
+    if (FListView)   MoveWindow(FListView, 10, 88, w - 20, h - 132, TRUE);
+    if (FHeatmapWnd) MoveWindow(FHeatmapWnd, 10, 88, w - 20, h - 132, TRUE);
 
     int btnY = h - 34;
     if (FBtnPlaylist) MoveWindow(FBtnPlaylist, 10, btnY, 155, 26, TRUE);
@@ -742,6 +793,13 @@ void TPlayCountDialog::OnDestroy()
 {
     if (FHWnd)
         KillTimer(FHWnd, IDT_SEARCH_DEBOUNCE);
+    FreeHeatmapBuffer();
+    if (FGdiplusInitialized)
+    {
+        Gdiplus::GdiplusShutdown(FGdiplusToken);
+        FGdiplusToken = 0;
+        FGdiplusInitialized = false;
+    }
     if (FStatFont)    { DeleteObject(FStatFont);    FStatFont = NULL; }
     if (FUIFont)      { DeleteObject(FUIFont);      FUIFont = NULL; }
     if (FBoldUIFont)  { DeleteObject(FBoldUIFont);  FBoldUIFont = NULL; }
@@ -752,10 +810,11 @@ void TPlayCountDialog::OnDestroy()
 
     FHWnd = NULL;
     FListView = NULL;
+    FHeatmapWnd = NULL;
     FHeader = NULL;
     FStaticTotal = NULL;
     FStaticSub = NULL;
-    for (int i = 0; i < 4; i++) FTabBtns[i] = NULL;
+    for (int i = 0; i < 5; i++) FTabBtns[i] = NULL;
     FComboPeriod = NULL;
     FEditSearch = NULL;
     FBtnClearSearch = NULL;
@@ -763,6 +822,7 @@ void TPlayCountDialog::OnDestroy()
     FBtnTools = NULL;
     FBtnRefresh = NULL;
     FBtnClose = NULL;
+    FMouseTracking = false;
 
     FAllTracks.clear();
     FAllArtists.clear();
@@ -809,6 +869,12 @@ void TPlayCountDialog::ApplyLocalization()
     SetWindowTextW(FTabBtns[1], ru ? L"Исполнители" : L"Artists");
     SetWindowTextW(FTabBtns[2], ru ? L"Альбомы" : L"Albums");
     SetWindowTextW(FTabBtns[3], ru ? L"История" : L"History");
+    SetWindowTextW(FTabBtns[4], ru ? L"Активность" : L"Activity");
+
+    FHeatmapRenderer.SetRussian(ru);
+    FHeatmapNeedsRedraw = true;
+    if (FHeatmapWnd && IsWindowVisible(FHeatmapWnd))
+        InvalidateRect(FHeatmapWnd, NULL, FALSE);
 
     int curP = FPeriodIndex;
     SendMessageW(FComboPeriod, CB_RESETCONTENT, 0, 0);
@@ -829,7 +895,7 @@ void TPlayCountDialog::ApplyLocalization()
 
     SetupColumnsForTab();
     UpdateSummaryLabels();
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         if (FTabBtns[i]) InvalidateRect(FTabBtns[i], NULL, FALSE);
 }
 
@@ -837,17 +903,33 @@ void TPlayCountDialog::ApplyLocalization()
 // Tabs, Columns & Data Population
 //---------------------------------------------------------------------
 
-void TPlayCountDialog::SwitchTab(TStatsTab Tab)
+void TPlayCountDialog::SwitchTab(TStatsTab Tab, bool ClearHeatmapSlot)
 {
-    if (FActiveTab == Tab) return;
+    bool slotWasActive = (FHeatmapDateYear > 0);
+    if (ClearHeatmapSlot)
+    {
+        FHeatmapDateYear = 0;
+        FHeatmapDateMonth = 0;
+        FHeatmapDateDay = 0;
+    }
+
+    if (FActiveTab == Tab)
+    {
+        if (ClearHeatmapSlot && slotWasActive)
+            PopulateData();
+        return;
+    }
     FActiveTab = Tab;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         if (FTabBtns[i]) InvalidateRect(FTabBtns[i], NULL, FALSE);
+
+    if (FListView)   ShowWindow(FListView, (FActiveTab == TAB_HEATMAP) ? SW_HIDE : SW_SHOW);
+    if (FHeatmapWnd) ShowWindow(FHeatmapWnd, (FActiveTab == TAB_HEATMAP) ? SW_SHOW : SW_HIDE);
 
     if (FActiveTab == TAB_TRACKS)       { FSortColumn = 3; FSortAscending = false; }
     else if (FActiveTab == TAB_ARTISTS) { FSortColumn = 3; FSortAscending = false; }
     else if (FActiveTab == TAB_ALBUMS)  { FSortColumn = 3; FSortAscending = false; }
-    else                                { FSortColumn = 1; FSortAscending = false; }
+    else if (FActiveTab == TAB_HISTORY) { FSortColumn = 1; FSortAscending = false; }
 
     SetupColumnsForTab();
     PopulateData();
@@ -855,7 +937,7 @@ void TPlayCountDialog::SwitchTab(TStatsTab Tab)
 
 void TPlayCountDialog::SetupColumnsForTab()
 {
-    if (!FListView) return;
+    if (!FListView || FActiveTab == TAB_HEATMAP) return;
     while (ListView_DeleteColumn(FListView, 0)) {}
 
     bool ru = FPlugin && FPlugin->IsRussian();
@@ -951,13 +1033,20 @@ void TPlayCountDialog::PopulateData()
 
     if (FActiveTab == TAB_TRACKS)
     {
-        std::vector<TPlayEntry> raw;
-        DB->GetPeriodEntries(days, raw);
-        FAllTracks.reserve(raw.size());
-        for (size_t i = 0; i < raw.size(); i++)
+        if (FHeatmapDateYear > 0)
         {
-            if (raw[i].Count > 0 || raw[i].SkipCount > 0)
-                FAllTracks.push_back(raw[i]);
+            DB->GetTracksForDate(FHeatmapDateYear, FHeatmapDateMonth, FHeatmapDateDay, FSearchQuery.c_str(), FAllTracks);
+        }
+        else
+        {
+            std::vector<TPlayEntry> raw;
+            DB->GetPeriodEntries(days, raw);
+            FAllTracks.reserve(raw.size());
+            for (size_t i = 0; i < raw.size(); i++)
+            {
+                if (raw[i].Count > 0 || raw[i].SkipCount > 0)
+                    FAllTracks.push_back(raw[i]);
+            }
         }
     }
     else if (FActiveTab == TAB_ARTISTS)
@@ -968,7 +1057,7 @@ void TPlayCountDialog::PopulateData()
     {
         DB->GetTopAlbums(0, FAllAlbums, days);
     }
-    else // TAB_HISTORY
+    else if (FActiveTab == TAB_HISTORY)
     {
         DB->CopyEntries(FAllTracks);
         for (size_t i = 0; i < FAllTracks.size(); i++)
@@ -991,6 +1080,13 @@ void TPlayCountDialog::PopulateData()
                 FAllHistory.push_back(hist[i]);
         }
     }
+    else // TAB_HEATMAP
+    {
+        DB->GetActivityCalendar(days, FSearchQuery.c_str(), FHeatmapData);
+        FHeatmapNeedsRedraw = true;
+        if (FHeatmapWnd && IsWindowVisible(FHeatmapWnd))
+            InvalidateRect(FHeatmapWnd, NULL, FALSE);
+    }
 
     ApplyFilterAndSort();
     UpdateSummaryLabels();
@@ -1005,6 +1101,11 @@ void TPlayCountDialog::ApplyFilterAndSort()
         CharLowerBuffW(&needle[0], (DWORD)needle.size());
 
     FViewIndices.clear();
+    if (FActiveTab == TAB_HEATMAP)
+    {
+        UpdateSummaryLabels();
+        return;
+    }
     if (FActiveTab == TAB_TRACKS)
     {
         FViewIndices.reserve(FAllTracks.size());
@@ -1189,16 +1290,32 @@ void TPlayCountDialog::UpdateSummaryLabels()
         swprintf(line1, 256, L"Total Listening Time: %s   |   Today: %s (%d)", totalTimeBuf, todayTimeBuf, st.PlaysToday);
     SetWindowTextW(FStaticTotal, line1);
 
-    wchar_t line2[256];
+    int shownCount = (int)FViewIndices.size();
+    if (FActiveTab == TAB_HEATMAP)
+        shownCount = FHeatmapData.TotalPlays;
+
+    wchar_t line2[320];
     if (ru)
     {
-        swprintf(line2, 256, L"Треков: %d   |   Прослушиваний: %d   |   Пропусков: %d   |   7 дн: %d   |   30 дн: %d   |   Показано: %d",
-            st.ActiveTrackCount, st.TotalPlays, st.TotalSkips, st.Plays7Days, st.Plays30Days, (int)FViewIndices.size());
+        swprintf(line2, 320, L"Треков: %d   |   Прослушиваний: %d   |   Пропусков: %d   |   7 дн: %d   |   30 дн: %d   |   Показано: %d",
+            st.ActiveTrackCount, st.TotalPlays, st.TotalSkips, st.Plays7Days, st.Plays30Days, shownCount);
+        if (FActiveTab == TAB_TRACKS && FHeatmapDateYear > 0)
+        {
+            wchar_t slotBuf[96];
+            swprintf(slotBuf, 96, L"   |   Дата: %02d.%02d.%04d (× сброс)", FHeatmapDateDay, FHeatmapDateMonth, FHeatmapDateYear);
+            wcsncat(line2, slotBuf, 320 - wcslen(line2) - 1);
+        }
     }
     else
     {
-        swprintf(line2, 256, L"Tracks: %d   |   Plays: %d   |   Skips: %d   |   7d: %d   |   30d: %d   |   Shown: %d",
-            st.ActiveTrackCount, st.TotalPlays, st.TotalSkips, st.Plays7Days, st.Plays30Days, (int)FViewIndices.size());
+        swprintf(line2, 320, L"Tracks: %d   |   Plays: %d   |   Skips: %d   |   7d: %d   |   30d: %d   |   Shown: %d",
+            st.ActiveTrackCount, st.TotalPlays, st.TotalSkips, st.Plays7Days, st.Plays30Days, shownCount);
+        if (FActiveTab == TAB_TRACKS && FHeatmapDateYear > 0)
+        {
+            wchar_t slotBuf[96];
+            swprintf(slotBuf, 96, L"   |   Date: %04d-%02d-%02d (× clear)", FHeatmapDateYear, FHeatmapDateMonth, FHeatmapDateDay);
+            wcsncat(line2, slotBuf, 320 - wcslen(line2) - 1);
+        }
     }
     SetWindowTextW(FStaticSub, line2);
 }
@@ -1379,9 +1496,9 @@ void TPlayCountDialog::OnListRightClick(POINT screenPt)
 void TPlayCountDialog::OnCommand(int id, int code, HWND hwndCtrl)
 {
     (void)hwndCtrl;
-    if (id >= IDC_TAB_TRACKS && id <= IDC_TAB_HISTORY && code == BN_CLICKED)
+    if (id >= IDC_TAB_TRACKS && id <= IDC_TAB_HEATMAP && code == BN_CLICKED)
     {
-        SwitchTab((TStatsTab)(id - IDC_TAB_TRACKS));
+        SwitchTab((TStatsTab)(id - IDC_TAB_TRACKS), true);
     }
     else if (id == IDC_COMBO_PERIOD && code == CBN_SELCHANGE)
     {
@@ -1398,9 +1515,16 @@ void TPlayCountDialog::OnCommand(int id, int code, HWND hwndCtrl)
     }
     else if (id == IDC_BTN_CLEAR_SEARCH && code == BN_CLICKED)
     {
+        bool hadSlot = (FHeatmapDateYear > 0);
+        FHeatmapDateYear = 0;
+        FHeatmapDateMonth = 0;
+        FHeatmapDateDay = 0;
         if (FEditSearch) SetWindowTextW(FEditSearch, L"");
         FSearchQuery.clear();
-        ApplyFilterAndSort();
+        if (hadSlot || FActiveTab == TAB_HEATMAP)
+            PopulateData();
+        else
+            ApplyFilterAndSort();
     }
     else if (id == IDC_BTN_PLAYLIST && code == BN_CLICKED)
     {
@@ -1830,4 +1954,219 @@ bool TPlayCountDialog::PromptForInt(const wchar_t* Title, const wchar_t* Prompt,
     if (st.Accepted)
         OutVal = st.Value;
     return st.Accepted;
+}
+
+//---------------------------------------------------------------------
+// Native GDI+ Double-Buffered Heatmap Child Control
+//---------------------------------------------------------------------
+
+void TPlayCountDialog::FreeHeatmapBuffer()
+{
+    if (FHeatmapMemDC)
+    {
+        if (FHeatmapOldBmp)
+        {
+            SelectObject(FHeatmapMemDC, FHeatmapOldBmp);
+            FHeatmapOldBmp = NULL;
+        }
+        DeleteDC(FHeatmapMemDC);
+        FHeatmapMemDC = NULL;
+    }
+    if (FHeatmapDib)
+    {
+        DeleteObject(FHeatmapDib);
+        FHeatmapDib = NULL;
+    }
+    FHeatmapDibBits = NULL;
+    FHeatmapBufW = 0;
+    FHeatmapBufH = 0;
+    FHeatmapNeedsRedraw = true;
+}
+
+void TPlayCountDialog::EnsureHeatmapBuffer(int w, int h)
+{
+    if (w <= 0 || h <= 0) return;
+    if (FHeatmapMemDC && FHeatmapDib && FHeatmapBufW == w && FHeatmapBufH == h)
+        return;
+
+    FreeHeatmapBuffer();
+
+    HDC screenDC = GetDC(FHeatmapWnd);
+    if (!screenDC) return;
+
+    FHeatmapMemDC = CreateCompatibleDC(screenDC);
+    if (FHeatmapMemDC)
+    {
+        BITMAPINFO bmi = {};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h; // Top-down DIB matches GDI+ row order
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        FHeatmapDib = CreateDIBSection(FHeatmapMemDC, &bmi, DIB_RGB_COLORS, &FHeatmapDibBits, NULL, 0);
+        if (FHeatmapDib && FHeatmapDibBits)
+        {
+            FHeatmapOldBmp = SelectObject(FHeatmapMemDC, FHeatmapDib);
+            FHeatmapBufW = w;
+            FHeatmapBufH = h;
+            FHeatmapNeedsRedraw = true;
+        }
+        else
+        {
+            FreeHeatmapBuffer();
+        }
+    }
+    ReleaseDC(FHeatmapWnd, screenDC);
+}
+
+LRESULT CALLBACK TPlayCountDialog::HeatmapWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    TPlayCountDialog* Dlg = NULL;
+    if (Msg == WM_CREATE)
+    {
+        CREATESTRUCT* cs = (CREATESTRUCT*)lParam;
+        Dlg = (TPlayCountDialog*)cs->lpCreateParams;
+        if (Dlg) Dlg->FHeatmapWnd = hWnd;
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)Dlg);
+    }
+    else
+    {
+        Dlg = (TPlayCountDialog*)GetWindowLongPtrW(hWnd, GWLP_USERDATA);
+    }
+
+    if (Dlg)
+        return Dlg->HandleHeatmapMessage(Msg, wParam, lParam);
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+LRESULT TPlayCountDialog::HandleHeatmapMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (Msg)
+    {
+    case WM_ERASEBKGND:
+        return 1; // Prevent flicker; WM_PAINT blits complete frame
+
+    case WM_SIZE:
+        FHeatmapNeedsRedraw = true;
+        InvalidateRect(FHeatmapWnd, NULL, FALSE);
+        return 0;
+
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(FHeatmapWnd, &ps);
+        RECT rc = {};
+        GetClientRect(FHeatmapWnd, &rc);
+        int w = rc.right - rc.left;
+        int h = rc.bottom - rc.top;
+
+        if (w > 0 && h > 0 && FGdiplusInitialized)
+        {
+            EnsureHeatmapBuffer(w, h);
+            if (FHeatmapMemDC && FHeatmapDibBits)
+            {
+                if (FHeatmapNeedsRedraw)
+                {
+                    {
+                        Gdiplus::Bitmap buffer(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(FHeatmapDibBits));
+                        Gdiplus::Graphics graphics(&buffer);
+                        FHeatmapRenderer.Draw(graphics, rc, FHeatmapData);
+                    }
+                    GdiFlush();
+                    FHeatmapNeedsRedraw = false;
+                }
+                BitBlt(hdc, 0, 0, w, h, FHeatmapMemDC, 0, 0, SRCCOPY);
+            }
+        }
+        else if (FBgBrush)
+        {
+            FillRect(hdc, &rc, FBgBrush);
+        }
+        EndPaint(FHeatmapWnd, &ps);
+        return 0;
+    }
+
+    case WM_MOUSEMOVE:
+    {
+        if (!FMouseTracking)
+        {
+            TRACKMOUSEEVENT tme = {};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = FHeatmapWnd;
+            if (TrackMouseEvent(&tme))
+                FMouseTracking = true;
+        }
+
+        POINT pt = { (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam) };
+        RECT rc = {};
+        GetClientRect(FHeatmapWnd, &rc);
+
+        int newWeek = -1, newDay = -1;
+        FHeatmapRenderer.HitTest(rc, pt, FHeatmapData, newWeek, newDay);
+
+        if (newWeek != FHeatmapRenderer.GetHoverWeek() || newDay != FHeatmapRenderer.GetHoverDay())
+        {
+            FHeatmapRenderer.SetHover(newWeek, newDay);
+            FHeatmapNeedsRedraw = true;
+            InvalidateRect(FHeatmapWnd, NULL, FALSE);
+        }
+
+        bool clickable = (newWeek >= 0 && newWeek < TActivityCalendar::NUM_WEEKS &&
+                          newDay >= 0 && newDay < 7 &&
+                          FHeatmapData.Cells[newWeek][newDay].InRange &&
+                          FHeatmapData.Cells[newWeek][newDay].Count > 0);
+        SetCursor(LoadCursor(NULL, clickable ? IDC_HAND : IDC_ARROW));
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        FMouseTracking = false;
+        if (FHeatmapRenderer.GetHoverWeek() != -1 || FHeatmapRenderer.GetHoverDay() != -1)
+        {
+            FHeatmapRenderer.SetHover(-1, -1);
+            FHeatmapNeedsRedraw = true;
+            InvalidateRect(FHeatmapWnd, NULL, FALSE);
+        }
+        return 0;
+
+    case WM_LBUTTONUP:
+    {
+        POINT pt = { (int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam) };
+        RECT rc = {};
+        GetClientRect(FHeatmapWnd, &rc);
+        int weekCol = -1, dayRow = -1;
+        if (FHeatmapRenderer.HitTest(rc, pt, FHeatmapData, weekCol, dayRow) &&
+            weekCol >= 0 && weekCol < TActivityCalendar::NUM_WEEKS &&
+            dayRow >= 0 && dayRow < 7 &&
+            FHeatmapData.Cells[weekCol][dayRow].InRange &&
+            FHeatmapData.Cells[weekCol][dayRow].Count > 0)
+        {
+            PostMessageW(FHWnd, WM_APP_HEATMAP_CLICK, (WPARAM)weekCol, (LPARAM)dayRow);
+        }
+        return 0;
+    }
+
+    case WM_DESTROY:
+        FreeHeatmapBuffer();
+        FMouseTracking = false;
+        return 0;
+    }
+
+    return DefWindowProcW(FHeatmapWnd, Msg, wParam, lParam);
+}
+
+void TPlayCountDialog::OnHeatmapCellClick(int weekCol, int dayRow)
+{
+    if (weekCol < 0 || weekCol >= TActivityCalendar::NUM_WEEKS || dayRow < 0 || dayRow >= 7)
+        return;
+    const THeatmapDayCell& cell = FHeatmapData.Cells[weekCol][dayRow];
+    if (!cell.InRange || cell.Count <= 0)
+        return;
+    FHeatmapDateYear = cell.Year;
+    FHeatmapDateMonth = cell.Month;
+    FHeatmapDateDay = cell.Day;
+    SwitchTab(TAB_TRACKS, false);
 }

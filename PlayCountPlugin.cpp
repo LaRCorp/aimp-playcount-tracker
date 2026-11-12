@@ -191,7 +191,7 @@ TChar* WINAPI TPlayCountPlugin::InfoGet(int Index)
     case AIMP_PLUGIN_INFO_FULL_DESCRIPTION:
         return const_cast<TChar*>(
             L"Tracks play counts, listening time, skips and chronological history with full backward compatibility.\n"
-            L"Features: Tracks / Artists / Albums / History tabs, period filters, live search, Top-50 playlists, "
+            L"Features: Tracks / Artists / Albums / History / Activity Heatmap tabs, period filters, live search, Top-50 playlists, "
             L"Music Library sync, CSV/JSON export, moved file relinking and AIMP Options integration.");
     }
     return const_cast<TChar*>(L"");

@@ -1614,3 +1614,214 @@ void TPlayCountDatabase::GetTopAlbums(int N, std::vector<AlbumStat>& Out, int Da
     if (N > 0 && (int)Out.size() > N)
         Out.resize(N);
 }
+
+static bool OleDateToLocalDaySerial(double OleDate, long long& OutSerial, int& OutMonSunDay)
+{
+    if (OleDate <= 0.0) return false;
+    SYSTEMTIME st = {0};
+    if (!VariantTimeToSystemTime(OleDate, &st)) return false;
+    OutMonSunDay = (st.wDayOfWeek + 6) % 7; // Convert Sun=0..Sat=6 -> Mon=0..Sun=6
+    st.wHour = 0;
+    st.wMinute = 0;
+    st.wSecond = 0;
+    st.wMilliseconds = 0;
+    double dayOnly = 0.0;
+    if (!SystemTimeToVariantTime(&st, &dayOnly)) return false;
+    OutSerial = std::llround(dayOnly);
+    return true;
+}
+
+static bool EntryMatchesNeedle(const TPlayEntry& e, const std::wstring& LowerNeedle)
+{
+    if (LowerNeedle.empty()) return true;
+    auto contains = [&LowerNeedle](const std::wstring& s) -> bool {
+        if (s.empty()) return false;
+        std::wstring low = s;
+        CharLowerBuffW(&low[0], (DWORD)low.size());
+        return low.find(LowerNeedle) != std::wstring::npos;
+    };
+    return contains(e.Artist) || contains(e.Title) || contains(e.Album) || contains(e.URI);
+}
+
+template <typename Callback>
+static void IterateCalendarPlays(const std::vector<TPlayEntry>& Entries,
+                                 const std::vector<TPlayHistoryEvent>& History,
+                                 const std::unordered_map<std::wstring, size_t>& IndexMap,
+                                 double Cutoff,
+                                 const std::wstring& LowerNeedle,
+                                 Callback&& OnPlay)
+{
+    std::unordered_set<std::wstring> tracksWithHistory;
+    tracksWithHistory.reserve(History.size());
+
+    for (size_t i = 0; i < History.size(); i++)
+    {
+        const TPlayHistoryEvent& ev = History[i];
+        if (ev.EventType != 0 || ev.Timestamp <= 0.0)
+            continue;
+        tracksWithHistory.insert(ev.URI);
+        if (Cutoff > 0.0 && ev.Timestamp < Cutoff)
+            continue;
+
+        auto it = IndexMap.find(ev.URI);
+        if (it == IndexMap.end())
+            continue;
+
+        int dbIdx = (int)it->second;
+        if (!EntryMatchesNeedle(Entries[dbIdx], LowerNeedle))
+            continue;
+
+        long long daySerial = 0;
+        int dow = 0;
+        if (OleDateToLocalDaySerial(ev.Timestamp, daySerial, dow))
+            OnPlay(daySerial, dbIdx, ev.Timestamp, ev.ListenedSeconds);
+    }
+
+    // Fallback for legacy PLDB/PLD2-migrated tracks that have LastPlayDate but no PLH1 history yet
+    for (size_t i = 0; i < Entries.size(); i++)
+    {
+        const TPlayEntry& e = Entries[i];
+        if (e.Count <= 0 || e.LastPlayDate <= 0.0)
+            continue;
+        if (Cutoff > 0.0 && e.LastPlayDate < Cutoff)
+            continue;
+        if (tracksWithHistory.find(e.URI) != tracksWithHistory.end())
+            continue;
+        if (!EntryMatchesNeedle(e, LowerNeedle))
+            continue;
+
+        long long daySerial = 0;
+        int dow = 0;
+        if (OleDateToLocalDaySerial(e.LastPlayDate, daySerial, dow))
+            OnPlay(daySerial, (int)i, e.LastPlayDate, e.TotalPlayTime);
+    }
+}
+
+void TPlayCountDatabase::GetActivityCalendar(int DaysBack, const wchar_t* SearchQuery, TActivityCalendar& Out)
+{
+    Out = TActivityCalendar();
+
+    SYSTEMTIME stToday = {0};
+    GetLocalTime(&stToday);
+    stToday.wHour = 0;
+    stToday.wMinute = 0;
+    stToday.wSecond = 0;
+    stToday.wMilliseconds = 0;
+    double todayDate = 0.0;
+    if (!SystemTimeToVariantTime(&stToday, &todayDate))
+        return;
+
+    long long todaySerial = std::llround(todayDate);
+    int todayDow = (stToday.wDayOfWeek + 6) % 7; // 0 = Mon .. 6 = Sun
+    long long endWeekMonSerial = todaySerial - (long long)todayDow;
+    long long startMonSerial = endWeekMonSerial - (long long)(TActivityCalendar::NUM_WEEKS - 1) * 7LL;
+
+    for (int w = 0; w < TActivityCalendar::NUM_WEEKS; w++)
+    {
+        for (int d = 0; d < 7; d++)
+        {
+            long long serial = startMonSerial + (long long)w * 7LL + (long long)d;
+            THeatmapDayCell& cell = Out.Cells[w][d];
+            cell.DayOfWeek = d;
+            cell.InRange = (serial <= todaySerial);
+            cell.IsToday = (serial == todaySerial);
+            SYSTEMTIME stCell = {0};
+            if (VariantTimeToSystemTime((double)serial, &stCell))
+            {
+                cell.Year = stCell.wYear;
+                cell.Month = stCell.wMonth;
+                cell.Day = stCell.wDay;
+            }
+        }
+    }
+
+    double cutoff = (DaysBack > 0) ? ComputePeriodCutoff(DaysBack) : 0.0;
+    std::wstring needle = (SearchQuery && SearchQuery[0]) ? std::wstring(SearchQuery) : std::wstring();
+    if (!needle.empty())
+        CharLowerBuffW(&needle[0], (DWORD)needle.size());
+
+    {
+        TDBLock lock(&FLock);
+        IterateCalendarPlays(FEntries, FHistory, FIndexMap, cutoff, needle,
+            [&](long long daySerial, int, double, double) {
+                if (daySerial < startMonSerial || daySerial > todaySerial)
+                    return;
+                long long offset = daySerial - startMonSerial;
+                int w = (int)(offset / 7LL);
+                int d = (int)(offset % 7LL);
+                if (w >= 0 && w < TActivityCalendar::NUM_WEEKS && d >= 0 && d < 7)
+                    Out.Cells[w][d].Count++;
+            });
+    }
+
+    for (int w = 0; w < TActivityCalendar::NUM_WEEKS; w++)
+    {
+        for (int d = 0; d < 7; d++)
+        {
+            const THeatmapDayCell& cell = Out.Cells[w][d];
+            if (!cell.InRange || cell.Count <= 0)
+                continue;
+            Out.TotalPlays += cell.Count;
+            Out.ActiveDays++;
+            if (cell.Count >= Out.MaxDayPlays)
+            {
+                Out.MaxDayPlays = cell.Count;
+                Out.PeakWeek = w;
+                Out.PeakDay = d;
+            }
+        }
+    }
+}
+
+void TPlayCountDatabase::GetTracksForDate(int Year, int Month, int Day,
+                                          const wchar_t* SearchQuery,
+                                          std::vector<TPlayEntry>& Out)
+{
+    Out.clear();
+    if (Year < 1900 || Month < 1 || Month > 12 || Day < 1 || Day > 31)
+        return;
+
+    SYSTEMTIME stTarget = {0};
+    stTarget.wYear = (WORD)Year;
+    stTarget.wMonth = (WORD)Month;
+    stTarget.wDay = (WORD)Day;
+    double targetDate = 0.0;
+    if (!SystemTimeToVariantTime(&stTarget, &targetDate))
+        return;
+    long long targetSerial = std::llround(targetDate);
+
+    std::wstring needle = (SearchQuery && SearchQuery[0]) ? std::wstring(SearchQuery) : std::wstring();
+    if (!needle.empty())
+        CharLowerBuffW(&needle[0], (DWORD)needle.size());
+
+    TDBLock lock(&FLock);
+    std::unordered_map<int, size_t> slotMap;
+    IterateCalendarPlays(FEntries, FHistory, FIndexMap, 0.0, needle,
+        [&](long long daySerial, int dbIdx, double ts, double secs) {
+            if (daySerial != targetSerial)
+                return;
+            auto it = slotMap.find(dbIdx);
+            if (it == slotMap.end())
+            {
+                TPlayEntry item = FEntries[dbIdx];
+                item.Count = 1;
+                item.TotalPlayTime = secs;
+                item.LastPlayDate = ts;
+                slotMap[dbIdx] = Out.size();
+                Out.push_back(item);
+            }
+            else
+            {
+                TPlayEntry& item = Out[it->second];
+                item.Count++;
+                item.TotalPlayTime += secs;
+                if (ts > item.LastPlayDate)
+                    item.LastPlayDate = ts;
+            }
+        });
+
+    std::sort(Out.begin(), Out.end(), [](const TPlayEntry& a, const TPlayEntry& b) {
+        if (a.Count != b.Count) return a.Count > b.Count;
+        return a.LastPlayDate > b.LastPlayDate;
+    });
+}

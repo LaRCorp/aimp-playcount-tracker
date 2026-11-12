@@ -41,9 +41,9 @@ if not exist "%VCVARS32%" (
 if not exist build\x64 mkdir build\x64
 if not exist build\x86 mkdir build\x86
 
-set "SRCS=PlayCountPlugin.cpp PlayCountDatabase.cpp PlayCountDialog.cpp PlayCountOptionsFrame.cpp"
-set "CFLAGS=/nologo /O2 /MT /W3 /wd4828 /EHsc /utf-8 /D_UNICODE /DUNICODE /D_CRT_SECURE_NO_WARNINGS /I"%SDK_CPP%""
-set "LIBS=ole32.lib uuid.lib comctl32.lib oleaut32.lib gdi32.lib user32.lib comdlg32.lib shell32.lib"
+set "SRCS=PlayCountPlugin.cpp PlayCountDatabase.cpp PlayCountDialog.cpp PlayCountOptionsFrame.cpp HeatmapRenderer.cpp"
+set "CFLAGS=/nologo /O2 /MT /std:c++20 /W3 /wd4828 /EHsc /utf-8 /D_UNICODE /DUNICODE /D_CRT_SECURE_NO_WARNINGS /I"%SDK_CPP%""
+set "LIBS=ole32.lib uuid.lib comctl32.lib oleaut32.lib gdi32.lib gdiplus.lib user32.lib comdlg32.lib shell32.lib"
 
 echo === Building x64 (SDK: %SDK_CPP%) ===
 setlocal
