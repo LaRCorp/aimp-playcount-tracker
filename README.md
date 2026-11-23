@@ -34,6 +34,7 @@
 - **Tools & Data Maintenance:**
   - Export full database to **CSV (UTF-8 with BOM)** or **JSON**
   - **Sync from AIMP Music Library** (`IAIMPServiceMusicLibrary`) to import missing metadata and existing ML play counts (keeps `max(local, ML)`)
+  - **Signature-Based Relinking & Deduplication:** Automatically tracks moved or modified files (renamed, retagged, download site tags stripped) using canonical tag & filename + duration signatures, counting them together seamlessly during playback, load, or via Tools -> Merge Moved Duplicates
   - **Relink Moved Files** (automatic smart relink by folder/filename + duration, or manual folder scan)
   - **Clean Missing Files** (removes dead local entries while preserving remote/radio schemes)
   - Manual backup & full reset

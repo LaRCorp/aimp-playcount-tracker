@@ -330,6 +330,184 @@ bool TPlayCountDatabase::IsLocalFileMissing(const std::wstring& URI)
 }
 
 //---------------------------------------------------------------------
+// Canonical Signature Helpers
+//---------------------------------------------------------------------
+
+std::wstring TPlayCountDatabase::CanonicalizeTag(const std::wstring& s)
+{
+    if (s.empty()) return L"";
+    std::wstring res = s;
+    CharLowerBuffW(&res[0], (DWORD)res.size());
+
+    // Normalize quotes, dashes, and Cyrillic ё -> е
+    for (size_t i = 0; i < res.size(); i++)
+    {
+        wchar_t c = res[i];
+        if (c == 0x2019 || c == 0x2018 || c == 0x0060 || c == 0x00B4)
+            res[i] = L'\'';
+        else if (c == 0x201C || c == 0x201D || c == 0x00AB || c == 0x00BB)
+            res[i] = L'"';
+        else if (c == 0x2010 || c == 0x2013 || c == 0x2014 || c == 0x2212)
+            res[i] = L'-';
+        else if (c == 0x0451) // ё -> е
+            res[i] = 0x0435;
+    }
+
+    // Strip bracketed expressions containing site ads or featuring
+    std::wstring clean;
+    clean.reserve(res.size());
+    for (size_t i = 0; i < res.size(); )
+    {
+        wchar_t c = res[i];
+        if (c == L'(' || c == L'[' || c == L'{')
+        {
+            wchar_t closeChar = (c == L'(') ? L')' : ((c == L'[') ? L']' : L'}');
+            size_t closePos = res.find(closeChar, i + 1);
+            if (closePos != std::wstring::npos)
+            {
+                std::wstring inside = res.substr(i + 1, closePos - i - 1);
+                bool stripBlock = false;
+                if (inside.find(L".net") != std::wstring::npos ||
+                    inside.find(L".ru") != std::wstring::npos ||
+                    inside.find(L".fm") != std::wstring::npos ||
+                    inside.find(L".com") != std::wstring::npos ||
+                    inside.find(L".me") != std::wstring::npos ||
+                    inside.find(L".org") != std::wstring::npos ||
+                    inside.find(L"hitmo") != std::wstring::npos ||
+                    inside.find(L"soundvor") != std::wstring::npos ||
+                    inside.find(L"drivemusic") != std::wstring::npos ||
+                    inside.find(L"feat.") != std::wstring::npos ||
+                    inside.find(L"ft.") != std::wstring::npos ||
+                    inside.find(L"featuring") != std::wstring::npos ||
+                    inside.find(L"kbps") != std::wstring::npos)
+                {
+                    stripBlock = true;
+                }
+                if (stripBlock)
+                {
+                    i = closePos + 1;
+                    continue;
+                }
+            }
+        }
+        clean.push_back(c);
+        i++;
+    }
+
+    // Strip leading track numbers e.g. "01. ", "01 - ", "01 "
+    size_t start = 0;
+    while (start < clean.size() && clean[start] >= L'0' && clean[start] <= L'9')
+        start++;
+    if (start > 0 && start < clean.size())
+    {
+        size_t p = start;
+        while (p < clean.size() && (clean[p] == L' ' || clean[p] == L'.' || clean[p] == L'-' || clean[p] == L'_'))
+            p++;
+        if (p > start && p < clean.size())
+            clean = clean.substr(p);
+    }
+
+    // Keep alphanumeric characters; elide apostrophes (l'amour -> lamour); collapse whitespace
+    std::wstring out;
+    out.reserve(clean.size());
+    bool lastWasSpace = true;
+    for (size_t i = 0; i < clean.size(); i++)
+    {
+        wchar_t c = clean[i];
+        if (c == L'\'')
+        {
+            // Omit apostrophe without inserting space so l'amour -> lamour, don't -> dont
+            continue;
+        }
+        if (IsCharAlphaNumericW(c))
+        {
+            out.push_back(c);
+            lastWasSpace = false;
+        }
+        else
+        {
+            if (!lastWasSpace)
+            {
+                out.push_back(L' ');
+                lastWasSpace = true;
+            }
+        }
+    }
+    while (!out.empty() && out.back() == L' ')
+        out.pop_back();
+    return out;
+}
+
+std::wstring TPlayCountDatabase::CanonicalizeFileName(const std::wstring& URI)
+{
+    std::wstring name = ExtractFileName(URI);
+    if (name.empty()) return L"";
+
+    // Strip extension
+    size_t dot = name.rfind(L'.');
+    if (dot != std::wstring::npos && dot > 0)
+        name.resize(dot);
+
+    // Replace underscores with spaces
+    for (size_t i = 0; i < name.size(); i++)
+        if (name[i] == L'_') name[i] = L' ';
+
+    // Strip trailing site download IDs (e.g. 6 or more digits at the end like 66802973)
+    while (!name.empty() && name.back() == L' ')
+        name.pop_back();
+    size_t p = name.size();
+    while (p > 0 && name[p - 1] >= L'0' && name[p - 1] <= L'9')
+        p--;
+    if (p > 0 && (name.size() - p) >= 6 && (name[p - 1] == L' ' || name[p - 1] == L'-'))
+    {
+        name.resize(p - 1);
+    }
+
+    // Strip trailing copy numbers like " (2)", " (1)"
+    while (!name.empty() && name.back() == L' ')
+        name.pop_back();
+    if (!name.empty() && name.back() == L')')
+    {
+        size_t openParen = name.rfind(L'(');
+        if (openParen != std::wstring::npos && openParen > 0)
+        {
+            bool allDigits = true;
+            for (size_t k = openParen + 1; k + 1 < name.size(); k++)
+                if (name[k] < L'0' || name[k] > L'9') allDigits = false;
+            if (allDigits)
+                name.resize(openParen);
+        }
+    }
+
+    return CanonicalizeTag(name);
+}
+
+bool TPlayCountDatabase::IsGenericFileName(const std::wstring& s)
+{
+    if (s.empty() || s.size() < 4) return true;
+    if (s.compare(0, 5, L"track") == 0)
+    {
+        bool restDigitsOrSpaces = true;
+        for (size_t i = 5; i < s.size(); i++)
+            if (s[i] != L' ' && (s[i] < L'0' || s[i] > L'9')) restDigitsOrSpaces = false;
+        if (restDigitsOrSpaces) return true;
+    }
+    if (s.compare(0, 10, L"audiotrack") == 0)
+        return true;
+    bool allDigits = true;
+    for (size_t i = 0; i < s.size(); i++)
+        if (s[i] != L' ' && (s[i] < L'0' || s[i] > L'9')) allDigits = false;
+    if (allDigits) return true;
+    return false;
+}
+
+bool TPlayCountDatabase::DurationsMatch(double d1, double d2, double maxDiff)
+{
+    if (d1 <= 0.0 || d2 <= 0.0) return false;
+    return std::fabs(d1 - d2) <= maxDiff;
+}
+
+//---------------------------------------------------------------------
 // TPlayCountDatabase
 //---------------------------------------------------------------------
 
@@ -396,6 +574,352 @@ void TPlayCountDatabase::MergeIntoEntry(int TargetIdx, const TPlayEntry& Src)
         dst.Duration = Src.Duration;
 }
 
+void TPlayCountDatabase::RemapHistory(const std::wstring& FromNormURI, const std::wstring& ToNormURI)
+{
+    if (FromNormURI.empty() || ToNormURI.empty() || FromNormURI == ToNormURI)
+        return;
+    for (size_t i = 0; i < FHistory.size(); i++)
+    {
+        if (FHistory[i].URI == FromNormURI)
+            FHistory[i].URI = ToNormURI;
+    }
+}
+
+bool TPlayCountDatabase::RelinkEntry(int EntryIdx, const std::wstring& NewNormURI, const wchar_t* NewDisplayURI)
+{
+    if (EntryIdx < 0 || (size_t)EntryIdx >= FEntries.size() || NewNormURI.empty())
+        return false;
+
+    std::wstring oldURI = FEntries[EntryIdx].URI;
+    if (oldURI == NewNormURI)
+        return true;
+
+    FIndexMap.erase(oldURI);
+    FEntries[EntryIdx].URI = NewNormURI;
+    FEntries[EntryIdx].DisplayURI = (NewDisplayURI && NewDisplayURI[0]) ? NewDisplayURI : NewNormURI;
+    FIndexMap[NewNormURI] = (size_t)EntryIdx;
+
+    RemapHistory(oldURI, NewNormURI);
+    FDirty = true;
+    return true;
+}
+
+void TPlayCountDatabase::MergeAndRemoveEntry(int TargetIdx, int SourceIdx)
+{
+    if (TargetIdx < 0 || (size_t)TargetIdx >= FEntries.size()) return;
+    if (SourceIdx < 0 || (size_t)SourceIdx >= FEntries.size() || TargetIdx == SourceIdx) return;
+
+    std::wstring srcURI = FEntries[SourceIdx].URI;
+    std::wstring dstURI = FEntries[TargetIdx].URI;
+
+    MergeIntoEntry(TargetIdx, FEntries[SourceIdx]);
+    RemapHistory(srcURI, dstURI);
+
+    FEntries.erase(FEntries.begin() + SourceIdx);
+    RebuildIndex();
+    FDirty = true;
+}
+
+int TPlayCountDatabase::FindEntryBySignature(const wchar_t* URI,
+                                             const wchar_t* Artist,
+                                             const wchar_t* Title,
+                                             double Duration,
+                                             bool PreferMissing)
+{
+    if (FEntries.empty()) return -1;
+
+    std::wstring reqNorm = NormalizeURI(URI);
+    std::wstring ca = CanonicalizeTag(Artist ? Artist : L"");
+    std::wstring ct = CanonicalizeTag(Title ? Title : L"");
+    std::wstring cfn = CanonicalizeFileName(URI ? URI : L"");
+
+    bool hasValidTags = (!ca.empty() && ca != L"unknown" && ca.size() >= 2 &&
+                         !ct.empty() && ct.size() >= 2);
+    bool hasValidFn = (!cfn.empty() && cfn.size() >= 5 && !IsGenericFileName(cfn));
+
+    if (!hasValidTags && !hasValidFn)
+        return -1;
+
+    int bestIdx = -1;
+    int bestScore = 0;
+
+    for (size_t i = 0; i < FEntries.size(); i++)
+    {
+        const TPlayEntry& cand = FEntries[i];
+        if (cand.URI == reqNorm) continue;
+
+        int score = 0;
+        double candDur = cand.Duration;
+        bool durMatch = (Duration > 0.0 && candDur > 0.0) ? DurationsMatch(Duration, candDur) : true;
+
+        // 1. Tag signature match
+        if (hasValidTags)
+        {
+            std::wstring cca = CanonicalizeTag(cand.Artist);
+            std::wstring cct = CanonicalizeTag(cand.Title);
+            if (!cca.empty() && cca != L"unknown" && !cct.empty())
+            {
+                if (ca == cca && ct == cct && durMatch)
+                {
+                    score += 100;
+                }
+            }
+        }
+
+        // 2. Filename signature match
+        if (hasValidFn)
+        {
+            std::wstring ccfn = CanonicalizeFileName(cand.URI);
+            if (!ccfn.empty() && !IsGenericFileName(ccfn) && cfn == ccfn && durMatch)
+            {
+                std::wstring cca = CanonicalizeTag(cand.Artist);
+                if (hasValidTags && !cca.empty() && cca != L"unknown" && ca != cca)
+                {
+                    // Artists conflict, do not match
+                }
+                else
+                {
+                    score += 80;
+                }
+            }
+        }
+
+        if (score <= 0) continue;
+
+        bool candMissing = IsLocalFileMissing(cand.DisplayURI);
+        if (PreferMissing && candMissing)
+            score += 50;
+
+        score += (cand.Count < 30 ? cand.Count : 30);
+
+        if (score > bestScore)
+        {
+            bestScore = score;
+            bestIdx = (int)i;
+        }
+    }
+
+    return (bestScore >= 80) ? bestIdx : -1;
+}
+
+int TPlayCountDatabase::ResolveTrackSignature(const wchar_t* URI,
+                                              const wchar_t* DisplayURI,
+                                              const wchar_t* Artist,
+                                              const wchar_t* Title,
+                                              const wchar_t* Album,
+                                              const wchar_t* Genre,
+                                              double Duration)
+{
+    if (!URI || !URI[0]) return -1;
+    TDBLock lock(&FLock);
+
+    std::wstring norm = NormalizeURI(URI);
+    int idx = FindEntryNormalized(norm);
+    if (idx >= 0)
+    {
+        int dupIdx = FindEntryBySignature(URI,
+            (Artist && Artist[0]) ? Artist : FEntries[idx].Artist.c_str(),
+            (Title && Title[0]) ? Title : FEntries[idx].Title.c_str(),
+            (Duration > 0.0) ? Duration : FEntries[idx].Duration,
+            true);
+        if (dupIdx >= 0 && dupIdx != idx && IsLocalFileMissing(FEntries[dupIdx].DisplayURI))
+        {
+            MergeAndRemoveEntry(idx, dupIdx);
+        }
+        return idx;
+    }
+
+    int sigIdx = FindEntryBySignature(URI, Artist, Title, Duration, true);
+    if (sigIdx >= 0)
+    {
+        if (IsLocalFileMissing(FEntries[sigIdx].DisplayURI))
+        {
+            RelinkEntry(sigIdx, norm, DisplayURI ? DisplayURI : URI);
+            TPlayEntry& e = FEntries[sigIdx];
+            if (Artist && Artist[0] && (e.Artist.empty() || e.Artist == L"Unknown")) e.Artist = Artist;
+            if (Title && Title[0] && e.Title.empty()) e.Title = Title;
+            if (Album && Album[0] && e.Album.empty()) e.Album = Album;
+            if (Genre && Genre[0] && e.Genre.empty()) e.Genre = Genre;
+            if (Duration > 0.0 && e.Duration <= 0.0) e.Duration = Duration;
+            FDirty = true;
+            return sigIdx;
+        }
+    }
+
+    return -1;
+}
+
+int TPlayCountDatabase::ConsolidateDuplicates()
+{
+    TDBLock lock(&FLock);
+    if (FEntries.size() < 2) return 0;
+
+    size_t n = FEntries.size();
+    std::vector<size_t> parent(n);
+    for (size_t i = 0; i < n; i++) parent[i] = i;
+
+    struct DSU
+    {
+        std::vector<size_t>& P;
+        DSU(std::vector<size_t>& p) : P(p) {}
+        size_t Find(size_t i)
+        {
+            if (P[i] == i) return i;
+            P[i] = Find(P[i]);
+            return P[i];
+        }
+        void Union(size_t i, size_t j)
+        {
+            size_t ri = Find(i);
+            size_t rj = Find(j);
+            if (ri != rj) P[ri] = rj;
+        }
+    } dsu(parent);
+
+    std::unordered_map<std::wstring, std::vector<size_t>> byTag;
+    std::unordered_map<std::wstring, std::vector<size_t>> byFn;
+
+    std::vector<std::wstring> canonArtists(n);
+    std::vector<std::wstring> canonTitles(n);
+    std::vector<std::wstring> canonFnames(n);
+    std::vector<bool> fileExists(n);
+
+    for (size_t i = 0; i < n; i++)
+    {
+        const TPlayEntry& e = FEntries[i];
+        canonArtists[i] = CanonicalizeTag(e.Artist);
+        canonTitles[i] = CanonicalizeTag(e.Title);
+        canonFnames[i] = CanonicalizeFileName(e.URI);
+        fileExists[i] = !IsLocalFileMissing(e.DisplayURI);
+
+        if (!canonArtists[i].empty() && canonArtists[i] != L"unknown" &&
+            canonArtists[i].size() >= 2 && !canonTitles[i].empty() && canonTitles[i].size() >= 2)
+        {
+            std::wstring tagKey = canonArtists[i] + L"|" + canonTitles[i];
+            byTag[tagKey].push_back(i);
+        }
+
+        if (!canonFnames[i].empty() && canonFnames[i].size() >= 5 && !IsGenericFileName(canonFnames[i]))
+        {
+            byFn[canonFnames[i]].push_back(i);
+        }
+    }
+
+    for (auto& pair : byTag)
+    {
+        const auto& list = pair.second;
+        if (list.size() > 1)
+        {
+            for (size_t a = 0; a < list.size(); a++)
+            {
+                for (size_t b = a + 1; b < list.size(); b++)
+                {
+                    size_t i1 = list[a], i2 = list[b];
+                    double d1 = FEntries[i1].Duration, d2 = FEntries[i2].Duration;
+                    if ((d1 > 0.0 && d2 > 0.0 && DurationsMatch(d1, d2)) || (d1 <= 0.0 || d2 <= 0.0))
+                    {
+                        dsu.Union(i1, i2);
+                    }
+                }
+            }
+        }
+    }
+
+    for (auto& pair : byFn)
+    {
+        const auto& list = pair.second;
+        if (list.size() > 1)
+        {
+            for (size_t a = 0; a < list.size(); a++)
+            {
+                for (size_t b = a + 1; b < list.size(); b++)
+                {
+                    size_t i1 = list[a], i2 = list[b];
+                    double d1 = FEntries[i1].Duration, d2 = FEntries[i2].Duration;
+                    if ((d1 > 0.0 && d2 > 0.0 && DurationsMatch(d1, d2)) || (d1 <= 0.0 || d2 <= 0.0))
+                    {
+                        const std::wstring& a1 = canonArtists[i1];
+                        const std::wstring& a2 = canonArtists[i2];
+                        if (!a1.empty() && a1 != L"unknown" && !a2.empty() && a2 != L"unknown" && a1 != a2)
+                            continue;
+                        dsu.Union(i1, i2);
+                    }
+                }
+            }
+        }
+    }
+
+    std::unordered_map<size_t, std::vector<size_t>> clusters;
+    for (size_t i = 0; i < n; i++)
+    {
+        clusters[dsu.Find(i)].push_back(i);
+    }
+
+    std::vector<bool> toRemove(n, false);
+    std::unordered_map<std::wstring, std::wstring> remapURIs;
+    int mergedCount = 0;
+
+    for (auto& pair : clusters)
+    {
+        const auto& members = pair.second;
+        if (members.size() <= 1) continue;
+
+        size_t primaryIdx = members[0];
+        for (size_t k = 1; k < members.size(); k++)
+        {
+            size_t candIdx = members[k];
+            bool candExists = fileExists[candIdx];
+            bool primExists = fileExists[primaryIdx];
+            if (candExists && !primExists)
+            {
+                primaryIdx = candIdx;
+            }
+            else if (candExists == primExists)
+            {
+                if (FEntries[candIdx].Count > FEntries[primaryIdx].Count)
+                    primaryIdx = candIdx;
+                else if (FEntries[candIdx].Count == FEntries[primaryIdx].Count &&
+                         FEntries[candIdx].TotalPlayTime > FEntries[primaryIdx].TotalPlayTime)
+                    primaryIdx = candIdx;
+            }
+        }
+
+        for (size_t k = 0; k < members.size(); k++)
+        {
+            size_t mIdx = members[k];
+            if (mIdx == primaryIdx) continue;
+
+            MergeIntoEntry((int)primaryIdx, FEntries[mIdx]);
+            remapURIs[FEntries[mIdx].URI] = FEntries[primaryIdx].URI;
+            toRemove[mIdx] = true;
+            mergedCount++;
+        }
+    }
+
+    if (mergedCount > 0)
+    {
+        std::vector<TPlayEntry> kept;
+        kept.reserve(n - mergedCount);
+        for (size_t i = 0; i < n; i++)
+        {
+            if (!toRemove[i])
+                kept.push_back(FEntries[i]);
+        }
+        FEntries.swap(kept);
+        RebuildIndex();
+
+        for (size_t i = 0; i < FHistory.size(); i++)
+        {
+            auto it = remapURIs.find(FHistory[i].URI);
+            if (it != remapURIs.end())
+                FHistory[i].URI = it->second;
+        }
+        FDirty = true;
+    }
+
+    return mergedCount;
+}
+
 int TPlayCountDatabase::EnsureEntry(const std::wstring& NormURI,
                                     const wchar_t* DisplayURI,
                                     const wchar_t* Artist,
@@ -420,7 +944,35 @@ int TPlayCountDatabase::EnsureEntry(const std::wstring& NormURI,
             e.Genre = Genre;
         if (Duration > 0.0 && e.Duration <= 0.0)
             e.Duration = Duration;
+
+        // Auto-merge any old missing duplicate entry matching this track's signature
+        int dupIdx = FindEntryBySignature(NormURI.c_str(), e.Artist.c_str(), e.Title.c_str(), e.Duration, true);
+        if (dupIdx >= 0 && dupIdx != idx && IsLocalFileMissing(FEntries[dupIdx].DisplayURI))
+        {
+            MergeAndRemoveEntry(idx, dupIdx);
+        }
         return idx;
+    }
+
+    // Exact URI not found: search by signature for a moved/renamed missing track
+    int sigIdx = FindEntryBySignature(NormURI.c_str(), Artist, Title, Duration, true);
+    if (sigIdx >= 0 && IsLocalFileMissing(FEntries[sigIdx].DisplayURI))
+    {
+        RelinkEntry(sigIdx, NormURI, DisplayURI);
+        TPlayEntry& e = FEntries[sigIdx];
+        if (Artist && Artist[0]) e.Artist = Artist;
+        if (Title && Title[0]) e.Title = Title;
+        if (Album && Album[0]) e.Album = Album;
+        if (Genre && Genre[0]) e.Genre = Genre;
+        if (Duration > 0.0) e.Duration = Duration;
+
+        // Merge any other duplicate matching this signature
+        int dupIdx = FindEntryBySignature(NormURI.c_str(), e.Artist.c_str(), e.Title.c_str(), e.Duration, true);
+        if (dupIdx >= 0 && dupIdx != sigIdx && IsLocalFileMissing(FEntries[dupIdx].DisplayURI))
+        {
+            MergeAndRemoveEntry(sigIdx, dupIdx);
+        }
+        return sigIdx;
     }
 
     TPlayEntry e;
@@ -625,6 +1177,9 @@ bool TPlayCountDatabase::Load(const wchar_t* FilePath)
     if (LoadFromFileInternal(FilePath, sig))
     {
         FLoadedSig = sig;
+        int merged = ConsolidateDuplicates();
+        if (merged > 0)
+            FDirty = true;
         return true;
     }
 
@@ -635,6 +1190,7 @@ bool TPlayCountDatabase::Load(const wchar_t* FilePath)
         if (LoadFromFileInternal(bakPath.c_str(), sig))
         {
             FLoadedSig = sig;
+            ConsolidateDuplicates();
             FDirty = true;
             return true;
         }
@@ -773,16 +1329,28 @@ int TPlayCountDatabase::GetCount(const wchar_t* URI)
 {
     TDBLock lock(&FLock);
     int idx = FindEntry(URI);
-    return (idx >= 0) ? FEntries[idx].Count : 0;
+    if (idx >= 0) return FEntries[idx].Count;
+    int sigIdx = FindEntryBySignature(URI, NULL, NULL, 0.0, true);
+    if (sigIdx >= 0) return FEntries[sigIdx].Count;
+    return 0;
 }
 
 bool TPlayCountDatabase::GetEntry(const wchar_t* URI, TPlayEntry& Out)
 {
     TDBLock lock(&FLock);
     int idx = FindEntry(URI);
-    if (idx < 0) return false;
-    Out = FEntries[idx];
-    return true;
+    if (idx >= 0)
+    {
+        Out = FEntries[idx];
+        return true;
+    }
+    int sigIdx = FindEntryBySignature(URI, NULL, NULL, 0.0, true);
+    if (sigIdx >= 0)
+    {
+        Out = FEntries[sigIdx];
+        return true;
+    }
+    return false;
 }
 
 void TPlayCountDatabase::SetCount(const wchar_t* URI, int Count, double LastPlayDate)
@@ -1069,169 +1637,91 @@ TRelinkReport TPlayCountDatabase::RelinkMissingFiles(const wchar_t* ScanFolder)
     TRelinkReport report;
     TDBLock lock(&FLock);
 
-    std::vector<bool> missing(FEntries.size(), false);
-    std::unordered_map<std::wstring, int> liveByTagKey;
-    std::unordered_map<std::wstring, int> liveByNameKey;
-    std::unordered_set<std::wstring> ambiguousTagKeys;
-    std::unordered_set<std::wstring> ambiguousNameKeys;
+    // Step 1: Consolidate any duplicate tracks by canonical signatures
+    report.MergedDuplicates = ConsolidateDuplicates();
 
+    // Step 2: Count remaining missing entries
     for (size_t i = 0; i < FEntries.size(); i++)
     {
         if (IsLocalFileMissing(FEntries[i].DisplayURI))
-        {
-            missing[i] = true;
             report.MissingCount++;
-        }
-        else
-        {
-            const TPlayEntry& e = FEntries[i];
-            if (!e.Title.empty() && !e.Artist.empty() && e.Artist != L"Unknown")
-            {
-                int durSec = (int)(e.Duration + 0.5);
-                wchar_t durBuf[32];
-                swprintf(durBuf, 32, L"|%d", durSec);
-                std::wstring tagKey = LowercaseUnicode(e.Artist + L"|" + e.Title) + durBuf;
-                if (ambiguousTagKeys.count(tagKey) == 0)
-                {
-                    if (liveByTagKey.count(tagKey))
-                    {
-                        liveByTagKey.erase(tagKey);
-                        ambiguousTagKeys.insert(tagKey);
-                    }
-                    else
-                    {
-                        liveByTagKey[tagKey] = (int)i;
-                    }
-                }
-            }
-
-            std::wstring fname = LowercaseUnicode(ExtractFileName(e.URI));
-            if (!fname.empty() && ambiguousNameKeys.count(fname) == 0)
-            {
-                if (liveByNameKey.count(fname))
-                {
-                    liveByNameKey.erase(fname);
-                    ambiguousNameKeys.insert(fname);
-                }
-                else
-                {
-                    liveByNameKey[fname] = (int)i;
-                }
-            }
-        }
     }
 
-    // Step 1: Merge dead entries into matching live entries already in DB
-    std::unordered_map<std::wstring, std::wstring> uriRemap;
-    std::vector<bool> toRemove(FEntries.size(), false);
-
-    for (size_t i = 0; i < FEntries.size(); i++)
-    {
-        if (!missing[i]) continue;
-        const TPlayEntry& dead = FEntries[i];
-        int matchIdx = -1;
-
-        if (!dead.Title.empty() && !dead.Artist.empty() && dead.Artist != L"Unknown")
-        {
-            int durSec = (int)(dead.Duration + 0.5);
-            wchar_t durBuf[32];
-            swprintf(durBuf, 32, L"|%d", durSec);
-            std::wstring tagKey = LowercaseUnicode(dead.Artist + L"|" + dead.Title) + durBuf;
-            auto it = liveByTagKey.find(tagKey);
-            if (it != liveByTagKey.end())
-                matchIdx = it->second;
-        }
-
-        if (matchIdx < 0)
-        {
-            std::wstring fname = LowercaseUnicode(ExtractFileName(dead.URI));
-            auto it = liveByNameKey.find(fname);
-            if (it != liveByNameKey.end())
-            {
-                // Verify duration matches if both known
-                const TPlayEntry& cand = FEntries[it->second];
-                if (dead.Duration <= 0.0 || cand.Duration <= 0.0 ||
-                    std::fabs(dead.Duration - cand.Duration) <= 2.0)
-                {
-                    matchIdx = it->second;
-                }
-            }
-        }
-
-        if (matchIdx >= 0)
-        {
-            MergeIntoEntry(matchIdx, dead);
-            uriRemap[dead.URI] = FEntries[matchIdx].URI;
-            toRemove[i] = true;
-            missing[i] = false;
-            report.MergedDuplicates++;
-        }
-    }
-
-    // Step 2: Optional folder scan for remaining missing entries
+    // Step 3: Optional folder scan for remaining missing entries
     if (ScanFolder && ScanFolder[0])
     {
         std::unordered_map<std::wstring, std::wstring> folderFiles;
         std::unordered_set<std::wstring> ambiguousFolderNames;
         CollectFolderFiles(ScanFolder, folderFiles, ambiguousFolderNames);
 
+        std::unordered_map<std::wstring, std::wstring> canonFolderFiles;
+        std::unordered_set<std::wstring> ambiguousCanonNames;
+        for (const auto& pair : folderFiles)
+        {
+            std::wstring cfn = CanonicalizeFileName(pair.second);
+            if (!cfn.empty() && !IsGenericFileName(cfn))
+            {
+                if (ambiguousCanonNames.count(cfn) == 0)
+                {
+                    if (canonFolderFiles.count(cfn))
+                    {
+                        canonFolderFiles.erase(cfn);
+                        ambiguousCanonNames.insert(cfn);
+                    }
+                    else
+                    {
+                        canonFolderFiles[cfn] = pair.second;
+                    }
+                }
+            }
+        }
+
         for (size_t i = 0; i < FEntries.size(); i++)
         {
-            if (!missing[i] || toRemove[i]) continue;
-            // Skip CUE/archive compound paths during simple filename relink
+            if (!IsLocalFileMissing(FEntries[i].DisplayURI)) continue;
             if (FEntries[i].DisplayURI != ExtractContainerPath(FEntries[i].DisplayURI))
                 continue;
 
-            std::wstring fname = LowercaseUnicode(ExtractFileName(FEntries[i].URI));
-            auto it = folderFiles.find(fname);
+            std::wstring matchPath;
+
+            // 1. Check by simple lowercase filename
+            std::wstring simpleName = LowercaseUnicode(ExtractFileName(FEntries[i].URI));
+            auto it = folderFiles.find(simpleName);
             if (it != folderFiles.end())
             {
-                std::wstring newDisplay = it->second;
+                matchPath = it->second;
+            }
+            else
+            {
+                // 2. Check by canonical filename
+                std::wstring cfn = CanonicalizeFileName(FEntries[i].URI);
+                if (!cfn.empty() && !IsGenericFileName(cfn))
+                {
+                    auto itc = canonFolderFiles.find(cfn);
+                    if (itc != canonFolderFiles.end())
+                        matchPath = itc->second;
+                }
+            }
+
+            if (!matchPath.empty())
+            {
+                std::wstring newDisplay = matchPath;
                 std::wstring newNorm = NormalizeURI(newDisplay.c_str());
-                std::wstring oldNorm = FEntries[i].URI;
 
                 int targetIdx = FindEntryNormalized(newNorm);
                 if (targetIdx >= 0 && targetIdx != (int)i)
                 {
-                    MergeIntoEntry(targetIdx, FEntries[i]);
-                    uriRemap[oldNorm] = newNorm;
-                    toRemove[i] = true;
+                    MergeAndRemoveEntry(targetIdx, (int)i);
                     report.MergedDuplicates++;
+                    i--; // adjust index after removal
                 }
                 else
                 {
-                    FEntries[i].URI = newNorm;
-                    FEntries[i].DisplayURI = newDisplay;
-                    uriRemap[oldNorm] = newNorm;
+                    RelinkEntry((int)i, newNorm, newDisplay.c_str());
                     report.RelinkedFromFolder++;
                 }
             }
         }
-    }
-
-    if (report.MergedDuplicates > 0 || report.RelinkedFromFolder > 0)
-    {
-        if (report.MergedDuplicates > 0)
-        {
-            std::vector<TPlayEntry> kept;
-            kept.reserve(FEntries.size());
-            for (size_t i = 0; i < FEntries.size(); i++)
-            {
-                if (!toRemove[i])
-                    kept.push_back(FEntries[i]);
-            }
-            FEntries.swap(kept);
-        }
-
-        RebuildIndex();
-
-        for (size_t i = 0; i < FHistory.size(); i++)
-        {
-            auto it = uriRemap.find(FHistory[i].URI);
-            if (it != uriRemap.end())
-                FHistory[i].URI = it->second;
-        }
-        FDirty = true;
     }
 
     return report;

@@ -1708,15 +1708,15 @@ void TPlayCountDialog::OnRelinkAuto()
         FPlugin->SaveDatabaseNow();
     PopulateData();
 
-    wchar_t msg[256];
+    wchar_t msg[512];
     if (ru)
     {
-        swprintf(msg, 256, L"Найдено отсутствующих файлов: %d\nОбъединено с перенесёнными треками: %d",
+        swprintf(msg, 512, L"Проверка по сигнатурам завершена:\n• Отсутствующих файлов в базе: %d\n• Объединено дубликатов по сигнатурам: %d",
             rep.MissingCount, rep.MergedDuplicates);
     }
     else
     {
-        swprintf(msg, 256, L"Missing local files found: %d\nMerged with moved tracks: %d",
+        swprintf(msg, 512, L"Signature check completed:\n• Missing local files: %d\n• Duplicates merged by signatures: %d",
             rep.MissingCount, rep.MergedDuplicates);
     }
     MessageBoxW(FHWnd, msg, L"PlayCount Tracker", MB_OK | MB_ICONINFORMATION);

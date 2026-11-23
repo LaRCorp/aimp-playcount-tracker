@@ -179,6 +179,12 @@ public:
     static bool IsRemoteOrVirtualScheme(const std::wstring& URI);
     static bool IsLocalFileMissing(const std::wstring& URI);
 
+    // Canonical signature helpers
+    static std::wstring CanonicalizeTag(const std::wstring& s);
+    static std::wstring CanonicalizeFileName(const std::wstring& URI);
+    static bool IsGenericFileName(const std::wstring& s);
+    static bool DurationsMatch(double d1, double d2, double maxDiff = 2.5);
+
     // Persistence (supports PLDB v1, PLD2 v2, PLD3 v3 + atomic write & .bak fallback)
     bool Load(const wchar_t* FilePath);
     bool Save(const wchar_t* FilePath);
@@ -238,9 +244,20 @@ public:
                            int MLPlayCount,
                            double MLLastPlayDate);
 
-    // Maintenance
+    // Maintenance & Signature Matching
     TRelinkReport RelinkMissingFiles(const wchar_t* ScanFolder = NULL);
-    int RemoveMissingFiles();
+    int  RemoveMissingFiles();
+    int  ConsolidateDuplicates();
+    int  ResolveTrackSignature(const wchar_t* URI, const wchar_t* DisplayURI,
+                               const wchar_t* Artist, const wchar_t* Title,
+                               const wchar_t* Album, const wchar_t* Genre,
+                               double Duration);
+    int  FindEntryBySignature(const wchar_t* URI, const wchar_t* Artist,
+                              const wchar_t* Title, double Duration,
+                              bool PreferMissing = true);
+    bool RelinkEntry(int EntryIdx, const std::wstring& NewNormURI, const wchar_t* NewDisplayURI);
+    void MergeAndRemoveEntry(int TargetIdx, int SourceIdx);
+    void RemapHistory(const std::wstring& FromNormURI, const std::wstring& ToNormURI);
 
     // Exports
     bool ExportCSV(const wchar_t* FilePath);

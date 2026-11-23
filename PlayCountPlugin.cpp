@@ -428,6 +428,7 @@ void TPlayCountPlugin::LoadSettings()
     readBool(L"PlayCountTracker\\AutoSaveAfterPlay", FSettings.AutoSaveAfterPlay);
     readBool(L"PlayCountTracker\\ShowMilestoneToast", FSettings.ShowMilestoneToast);
     readBool(L"PlayCountTracker\\WriteFileTags", FSettings.WriteFileTags);
+    readBool(L"PlayCountTracker\\MatchMovedBySignature", FSettings.MatchMovedBySignature);
     readInt(L"PlayCountTracker\\LanguageMode", FSettings.LanguageMode);
     FSettings.Clamp();
 }
@@ -451,6 +452,7 @@ void TPlayCountPlugin::SaveSettings()
     writeInt(L"PlayCountTracker\\AutoSaveAfterPlay", FSettings.AutoSaveAfterPlay ? 1 : 0);
     writeInt(L"PlayCountTracker\\ShowMilestoneToast", FSettings.ShowMilestoneToast ? 1 : 0);
     writeInt(L"PlayCountTracker\\WriteFileTags", FSettings.WriteFileTags ? 1 : 0);
+    writeInt(L"PlayCountTracker\\MatchMovedBySignature", FSettings.MatchMovedBySignature ? 1 : 0);
     writeInt(L"PlayCountTracker\\LanguageMode", FSettings.LanguageMode);
     FConfig->FlushCache();
 }
@@ -904,6 +906,15 @@ void TPlayCountPlugin::OnStreamStart(bool IsSubtrack)
 
     FCurrentRawURI = rawURI;
     FCurrentURI = TPlayCountDatabase::NormalizeURI(rawURI.c_str());
+
+    if (FSettings.MatchMovedBySignature && FDB && !FCurrentURI.empty())
+    {
+        FDB->ResolveTrackSignature(FCurrentURI.c_str(), FCurrentRawURI.c_str(),
+                                   FCurrentArtist.c_str(), FCurrentTitle.c_str(),
+                                   FCurrentAlbum.c_str(), FCurrentGenre.c_str(),
+                                   FCurrentDuration);
+    }
+
     FSessionIsRadio = isRadio;
     FSessionActive = true;
     FSegmentStartTicks = GetTickCount64();

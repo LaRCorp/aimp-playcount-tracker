@@ -36,6 +36,7 @@ struct TPluginSettings
     bool ShowMilestoneToast;  // Show AIMP notification on milestone play counts
     bool WriteFileTags;       // Legacy: write back ML props via TagEditor (off by default)
     int  LanguageMode;        // TLanguageMode (default: LANG_AUTO)
+    bool MatchMovedBySignature; // Auto-match moved/renamed tracks by signature (tags/filename+duration)
 
     TPluginSettings()
         : MinSeconds(15)
@@ -49,6 +50,7 @@ struct TPluginSettings
         , ShowMilestoneToast(true)
         , WriteFileTags(false)
         , LanguageMode(LANG_AUTO)
+        , MatchMovedBySignature(true)
     {
     }
 
