@@ -430,6 +430,7 @@ void TPlayCountPlugin::LoadSettings()
     readBool(L"PlayCountTracker\\WriteFileTags", FSettings.WriteFileTags);
     readBool(L"PlayCountTracker\\MatchMovedBySignature", FSettings.MatchMovedBySignature);
     readInt(L"PlayCountTracker\\LanguageMode", FSettings.LanguageMode);
+    readInt(L"PlayCountTracker\\ThemeMode", FSettings.ThemeMode);
     FSettings.Clamp();
 }
 
@@ -454,6 +455,7 @@ void TPlayCountPlugin::SaveSettings()
     writeInt(L"PlayCountTracker\\WriteFileTags", FSettings.WriteFileTags ? 1 : 0);
     writeInt(L"PlayCountTracker\\MatchMovedBySignature", FSettings.MatchMovedBySignature ? 1 : 0);
     writeInt(L"PlayCountTracker\\LanguageMode", FSettings.LanguageMode);
+    writeInt(L"PlayCountTracker\\ThemeMode", FSettings.ThemeMode);
     FConfig->FlushCache();
 }
 
@@ -468,7 +470,10 @@ void TPlayCountPlugin::UpdateSettings(const TPluginSettings& NewSettings)
         UpdateLocalizedMenus();
     }
     if (FDialog)
+    {
+        FDialog->ApplyTheme();
         FDialog->ApplyLocalization();
+    }
 }
 
 void TPlayCountPlugin::ResetSettingsToDefault()

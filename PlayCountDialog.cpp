@@ -16,24 +16,24 @@
 #include "PlayCountDialog.h"
 #include "PlayCountPlugin.h"
 #include "PlayCountDatabase.h"
+#include "LierTagsClient.h"
+#include <windowsx.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <oleauto.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 // Control IDs
 enum
 {
-    IDC_TAB_TRACKS = 3001,
-    IDC_TAB_ARTISTS,
-    IDC_TAB_ALBUMS,
-    IDC_TAB_HISTORY,
-    IDC_TAB_HEATMAP,
-    IDC_COMBO_PERIOD,
+    IDC_COMBO_PERIOD = 3010,
     IDC_EDIT_SEARCH,
     IDC_BTN_CLEAR_SEARCH,
+    IDC_DATE_FROM,
+    IDC_DATE_TO,
     IDC_BTN_PLAYLIST,
     IDC_BTN_TOOLS,
     IDC_BTN_REFRESH,
@@ -50,12 +50,15 @@ enum
     IDM_CTX_PLAY = 4001,
     IDM_CTX_ADD_PLAYLIST,
     IDM_CTX_OPEN_FOLDER,
+    IDM_CTX_LIERTAGS,
     IDM_CTX_EDIT_COUNT,
     IDM_CTX_DELETE_ENTRY,
     IDM_CTX_DRILL_DOWN,
     IDM_CTX_ARTIST_PLAYLIST,
 
-    IDM_TOOL_EXPORT_CSV = 4101,
+    IDM_TOOL_SMART_PLAYLIST = 4101,
+    IDM_TOOL_EXPORT_HTML,
+    IDM_TOOL_EXPORT_CSV,
     IDM_TOOL_EXPORT_JSON,
     IDM_TOOL_SYNC_ML,
     IDM_TOOL_RELINK_AUTO,
@@ -66,17 +69,14 @@ enum
 };
 
 #define IDT_SEARCH_DEBOUNCE 501
+#define IDT_TAB_ANIM        502
 
-// Dark theme palette
-static const COLORREF C_BG          = RGB(0x1E, 0x1E, 0x1E);
-static const COLORREF C_BG_ALT      = RGB(0x25, 0x25, 0x26);
-static const COLORREF C_CTRL_BG     = RGB(0x2D, 0x2D, 0x30);
-static const COLORREF C_HEADER_BG   = RGB(0x2A, 0x2A, 0x2D);
-static const COLORREF C_TEXT        = RGB(0xE0, 0xE0, 0xE0);
-static const COLORREF C_TEXT_DIM    = RGB(0x90, 0x90, 0x90);
-static const COLORREF C_HIGHLIGHT   = RGB(0x2E, 0x62, 0x9E);
-static const COLORREF C_ACCENT      = RGB(0x3D, 0x7A, 0xBE);
-static const COLORREF C_BORDER      = RGB(0x45, 0x45, 0x48);
+static const int TITLEBAR_H  = 38;
+static const int CARDS_TOP   = 50;
+static const int CARDS_H     = 84;
+static const int TABS_TOP    = 146;
+static const int TABS_H      = 30;
+static const int RESIZE_EDGE = 6;
 
 static void FormatDurationHMS(wchar_t* buf, int bufSize, double secs)
 {
@@ -129,6 +129,20 @@ static void FormatOleDate(wchar_t* buf, int bufSize, double date)
     }
 }
 
+static void FormatOleDateShort(wchar_t* buf, int bufSize, double date)
+{
+    if (date <= 0.0)
+    {
+        wcscpy(buf, L"-");
+        return;
+    }
+    SYSTEMTIME st = {0};
+    if (VariantTimeToSystemTime(date, &st))
+        swprintf(buf, bufSize, L"%02d.%02d.%04d", st.wDay, st.wMonth, st.wYear);
+    else
+        wcscpy(buf, L"-");
+}
+
 static bool ContainsIgnoreCase(const std::wstring& Haystack, const std::wstring& LowerNeedle)
 {
     if (LowerNeedle.empty()) return true;
@@ -147,11 +161,13 @@ TPlayCountDialog::TPlayCountDialog(TPlayCountPlugin* Plugin)
     , FListView(NULL)
     , FHeatmapWnd(NULL)
     , FHeader(NULL)
-    , FStaticTotal(NULL)
-    , FStaticSub(NULL)
     , FComboPeriod(NULL)
     , FEditSearch(NULL)
     , FBtnClearSearch(NULL)
+    , FLblDateFrom(NULL)
+    , FDateFrom(NULL)
+    , FLblDateTo(NULL)
+    , FDateTo(NULL)
     , FBtnPlaylist(NULL)
     , FBtnTools(NULL)
     , FBtnRefresh(NULL)
@@ -163,8 +179,15 @@ TPlayCountDialog::TPlayCountDialog(TPlayCountPlugin* Plugin)
     , FAltBrush(NULL)
     , FHeaderBrush(NULL)
     , FCtrlBrush(NULL)
+    , FRowHeightImgList(NULL)
     , FGdiplusToken(0)
     , FGdiplusInitialized(false)
+    , FMainMemDC(NULL)
+    , FMainDib(NULL)
+    , FMainOldBmp(NULL)
+    , FMainDibBits(NULL)
+    , FMainBufW(0)
+    , FMainBufH(0)
     , FHeatmapMemDC(NULL)
     , FHeatmapDib(NULL)
     , FHeatmapOldBmp(NULL)
@@ -173,16 +196,28 @@ TPlayCountDialog::TPlayCountDialog(TPlayCountPlugin* Plugin)
     , FHeatmapBufH(0)
     , FHeatmapNeedsRedraw(true)
     , FMouseTracking(false)
+    , FHoveredTitleBtn(-1)
+    , FPressedTitleBtn(-1)
+    , FHoveredTab(-1)
+    , FTabAnimX(14.0f)
+    , FTabAnimW(86.0f)
+    , FTabAnimInit(false)
+    , FMainMouseTracking(false)
+    , FHoverRow(-1)
     , FPlugin(Plugin)
     , FActiveTab(TAB_TRACKS)
     , FPeriodIndex(0)
     , FHeatmapDateYear(0)
     , FHeatmapDateMonth(0)
     , FHeatmapDateDay(0)
-    , FSortColumn(3) // Plays column by default
+    , FSortColumn(3)
     , FSortAscending(false)
 {
-    for (int i = 0; i < 5; i++) FTabBtns[i] = NULL;
+    SetRectEmpty(&FRcThemeBtn);
+    SetRectEmpty(&FRcMinBtn);
+    SetRectEmpty(&FRcMaxBtn);
+    SetRectEmpty(&FRcCloseBtn);
+    for (int i = 0; i < 5; i++) SetRectEmpty(&FRcTabs[i]);
     FDispBuf[0] = L'\0';
 }
 
@@ -192,6 +227,52 @@ TPlayCountDialog::~TPlayCountDialog()
         DestroyWindow(FHWnd);
     UnregisterClassW(L"PlayCountHeatmapCtrl", g_hInst);
     UnregisterClassW(L"PlayCountStatsWnd", g_hInst);
+}
+
+int TPlayCountDialog::GetThemeMode() const
+{
+    return FPlugin ? FPlugin->GetSettings().ThemeMode : THEME_DARK;
+}
+
+void TPlayCountDialog::RecreateThemeBrushes()
+{
+    if (FBgBrush)     { DeleteObject(FBgBrush);     FBgBrush = NULL; }
+    if (FAltBrush)    { DeleteObject(FAltBrush);    FAltBrush = NULL; }
+    if (FHeaderBrush) { DeleteObject(FHeaderBrush); FHeaderBrush = NULL; }
+    if (FCtrlBrush)   { DeleteObject(FCtrlBrush);   FCtrlBrush = NULL; }
+
+    TThemePalette pal = GetThemePalette(GetThemeMode());
+    FBgBrush     = CreateSolidBrush(pal.Bg);
+    FAltBrush    = CreateSolidBrush(pal.BgAlt);
+    FHeaderBrush = CreateSolidBrush(pal.HeaderBg);
+    FCtrlBrush   = CreateSolidBrush(pal.CtrlBg);
+}
+
+void TPlayCountDialog::ApplyTheme()
+{
+    if (!FHWnd || !IsWindow(FHWnd)) return;
+
+    TThemePalette pal = GetThemePalette(GetThemeMode());
+    RecreateThemeBrushes();
+
+    FHeatmapRenderer.SetDarkTheme(pal.IsDark);
+    FHeatmapNeedsRedraw = true;
+
+    if (FListView)
+    {
+        ListView_SetTextColor(FListView, pal.Text);
+        ListView_SetTextBkColor(FListView, CLR_NONE);
+        ListView_SetBkColor(FListView, pal.Bg);
+        InvalidateRect(FListView, NULL, TRUE);
+    }
+    if (FHeader) InvalidateRect(FHeader, NULL, TRUE);
+    if (FHeatmapWnd && IsWindowVisible(FHeatmapWnd)) InvalidateRect(FHeatmapWnd, NULL, FALSE);
+    if (FBtnPlaylist) InvalidateRect(FBtnPlaylist, NULL, FALSE);
+    if (FBtnTools)    InvalidateRect(FBtnTools, NULL, FALSE);
+    if (FBtnRefresh)  InvalidateRect(FBtnRefresh, NULL, FALSE);
+    if (FBtnClose)    InvalidateRect(FBtnClose, NULL, FALSE);
+    if (FBtnClearSearch) InvalidateRect(FBtnClearSearch, NULL, FALSE);
+    InvalidateRect(FHWnd, NULL, FALSE);
 }
 
 void TPlayCountDialog::Show(HWND ParentWindow, const wchar_t* InitialFilter)
@@ -225,13 +306,13 @@ void TPlayCountDialog::Show(HWND ParentWindow, const wchar_t* InitialFilter)
             FGdiplusInitialized = true;
     }
 
-    INITCOMMONCONTROLSEX icex = { sizeof(INITCOMMONCONTROLSEX), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES };
+    INITCOMMONCONTROLSEX icex = {
+        sizeof(INITCOMMONCONTROLSEX),
+        ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_DATE_CLASSES
+    };
     InitCommonControlsEx(&icex);
 
-    FBgBrush     = CreateSolidBrush(C_BG);
-    FAltBrush    = CreateSolidBrush(C_BG_ALT);
-    FHeaderBrush = CreateSolidBrush(C_HEADER_BG);
-    FCtrlBrush   = CreateSolidBrush(C_CTRL_BG);
+    RecreateThemeBrushes();
 
     WNDCLASSEXW hwc = {0};
     hwc.cbSize        = sizeof(WNDCLASSEXW);
@@ -240,19 +321,19 @@ void TPlayCountDialog::Show(HWND ParentWindow, const wchar_t* InitialFilter)
     hwc.cbWndExtra    = sizeof(LONG_PTR);
     hwc.hInstance     = g_hInst;
     hwc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    hwc.hbrBackground = NULL; // Double-buffered in WM_PAINT
+    hwc.hbrBackground = NULL;
     hwc.lpszClassName = L"PlayCountHeatmapCtrl";
     RegisterClassExW(&hwc);
 
     WNDCLASSEXW wc = {0};
     wc.cbSize        = sizeof(WNDCLASSEXW);
-    wc.style         = CS_HREDRAW | CS_VREDRAW;
+    wc.style         = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc   = WndProc;
     wc.cbWndExtra    = sizeof(LONG_PTR);
     wc.hInstance     = g_hInst;
     wc.hIcon         = LoadIcon(NULL, IDI_APPLICATION);
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    wc.hbrBackground = FBgBrush;
+    wc.hbrBackground = NULL; // Custom GDI+ double-buffered paint
     wc.lpszClassName = L"PlayCountStatsWnd";
 
     if (!RegisterClassExW(&wc))
@@ -264,9 +345,24 @@ void TPlayCountDialog::Show(HWND ParentWindow, const wchar_t* InitialFilter)
         }
     }
 
+    // Center window on parent or primary work area
+    int winW = 1040, winH = 680;
+    RECT workArea = { 0, 0, 1280, 800 };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    if (ParentWindow && IsWindow(ParentWindow))
+    {
+        HMONITOR mon = MonitorFromWindow(ParentWindow, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = { sizeof(mi) };
+        if (GetMonitorInfoW(mon, &mi))
+            workArea = mi.rcWork;
+    }
+    int posX = workArea.left + ((workArea.right - workArea.left) - winW) / 2;
+    int posY = workArea.top + ((workArea.bottom - workArea.top) - winH) / 2;
+
+    // Borderless resizable popup window (no WS_CAPTION)
     FHWnd = CreateWindowExW(0, L"PlayCountStatsWnd", L"PlayCount Tracker",
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        CW_USEDEFAULT, CW_USEDEFAULT, 960, 620,
+        WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
+        posX, posY, winW, winH,
         ParentWindow, NULL, g_hInst, this);
 
     if (!FHWnd)
@@ -293,7 +389,53 @@ void TPlayCountDialog::RefreshIfOpen()
 }
 
 //---------------------------------------------------------------------
-// Window Procedure
+// Subclass for ListView Row Hover Tracking
+//---------------------------------------------------------------------
+
+LRESULT CALLBACK TPlayCountDialog::ListViewSubclassProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam,
+                                                        UINT_PTR uIdSubclass, DWORD_PTR dwRefData)
+{
+    (void)uIdSubclass;
+    TPlayCountDialog* dlg = reinterpret_cast<TPlayCountDialog*>(dwRefData);
+    if (dlg)
+    {
+        if (Msg == WM_MOUSEMOVE)
+        {
+            TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hWnd, 0 };
+            TrackMouseEvent(&tme);
+
+            LVHITTESTINFO ht = {};
+            ht.pt.x = GET_X_LPARAM(lParam);
+            ht.pt.y = GET_Y_LPARAM(lParam);
+            int hit = ListView_HitTest(hWnd, &ht);
+            if (hit != dlg->FHoverRow)
+            {
+                int prev = dlg->FHoverRow;
+                dlg->FHoverRow = hit;
+                RECT rc;
+                if (prev >= 0 && ListView_GetItemRect(hWnd, prev, &rc, LVIR_BOUNDS))
+                    InvalidateRect(hWnd, &rc, FALSE);
+                if (hit >= 0 && ListView_GetItemRect(hWnd, hit, &rc, LVIR_BOUNDS))
+                    InvalidateRect(hWnd, &rc, FALSE);
+            }
+        }
+        else if (Msg == WM_MOUSELEAVE)
+        {
+            if (dlg->FHoverRow >= 0)
+            {
+                int prev = dlg->FHoverRow;
+                dlg->FHoverRow = -1;
+                RECT rc;
+                if (ListView_GetItemRect(hWnd, prev, &rc, LVIR_BOUNDS))
+                    InvalidateRect(hWnd, &rc, FALSE);
+            }
+        }
+    }
+    return DefSubclassProc(hWnd, Msg, wParam, lParam);
+}
+
+//---------------------------------------------------------------------
+// Window Procedure & Borderless Chrome Handling
 //---------------------------------------------------------------------
 
 LRESULT CALLBACK TPlayCountDialog::WndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
@@ -324,50 +466,222 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
         OnCreate();
         return 0;
 
-    case WM_SIZE:
-        OnSize();
-        return 0;
+    case WM_NCCALCSIZE:
+        if (wParam == TRUE)
+        {
+            if (IsZoomed(FHWnd))
+            {
+                NCCALCSIZE_PARAMS* ncp = (NCCALCSIZE_PARAMS*)lParam;
+                HMONITOR mon = MonitorFromWindow(FHWnd, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO mi = { sizeof(mi) };
+                if (GetMonitorInfoW(mon, &mi))
+                    ncp->rgrc[0] = mi.rcWork;
+            }
+            return 0;
+        }
+        break;
+
+    case WM_NCACTIVATE:
+        return TRUE;
+
+    case WM_NCHITTEST:
+    {
+        POINT screenPt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        POINT pt = screenPt;
+        ScreenToClient(FHWnd, &pt);
+
+        RECT rc;
+        GetClientRect(FHWnd, &rc);
+
+        if (!IsZoomed(FHWnd))
+        {
+            bool left   = (pt.x < RESIZE_EDGE);
+            bool right  = (pt.x >= rc.right - RESIZE_EDGE);
+            bool top    = (pt.y < RESIZE_EDGE);
+            bool bottom = (pt.y >= rc.bottom - RESIZE_EDGE);
+
+            if (top && left)     return HTTOPLEFT;
+            if (top && right)    return HTTOPRIGHT;
+            if (bottom && left)  return HTBOTTOMLEFT;
+            if (bottom && right) return HTBOTTOMRIGHT;
+            if (left)   return HTLEFT;
+            if (right)  return HTRIGHT;
+            if (top)    return HTTOP;
+            if (bottom) return HTBOTTOM;
+        }
+
+        if (pt.y >= 0 && pt.y < TITLEBAR_H)
+        {
+            if (PtInRect(&FRcThemeBtn, pt) || PtInRect(&FRcMinBtn, pt) ||
+                PtInRect(&FRcMaxBtn, pt) || PtInRect(&FRcCloseBtn, pt))
+            {
+                return HTCLIENT;
+            }
+            return HTCAPTION;
+        }
+        return HTCLIENT;
+    }
 
     case WM_GETMINMAXINFO:
     {
         MINMAXINFO* mmi = (MINMAXINFO*)lParam;
-        mmi->ptMinTrackSize.x = 760;
-        mmi->ptMinTrackSize.y = 440;
+        mmi->ptMinTrackSize.x = 860;
+        mmi->ptMinTrackSize.y = 520;
+        HMONITOR mon = MonitorFromWindow(FHWnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = { sizeof(mi) };
+        if (GetMonitorInfoW(mon, &mi))
+        {
+            mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+            mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+            mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+            mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+        }
+        return 0;
+    }
+
+    case WM_SIZE:
+        OnSize();
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_PAINT:
+        OnPaint();
+        return 0;
+
+    case WM_MOUSEMOVE:
+    {
+        if (!FMainMouseTracking)
+        {
+            TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, FHWnd, 0 };
+            if (TrackMouseEvent(&tme))
+                FMainMouseTracking = true;
+        }
+
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        int newBtn = -1;
+        if (PtInRect(&FRcThemeBtn, pt))      newBtn = 0;
+        else if (PtInRect(&FRcMinBtn, pt))   newBtn = 1;
+        else if (PtInRect(&FRcMaxBtn, pt))   newBtn = 2;
+        else if (PtInRect(&FRcCloseBtn, pt)) newBtn = 3;
+
+        int newTab = -1;
+        for (int i = 0; i < 5; i++)
+        {
+            if (PtInRect(&FRcTabs[i], pt))
+            {
+                newTab = i;
+                break;
+            }
+        }
+
+        if (newBtn != FHoveredTitleBtn || newTab != FHoveredTab)
+        {
+            FHoveredTitleBtn = newBtn;
+            FHoveredTab = newTab;
+            RECT topBand = { 0, 0, 4096, TABS_TOP + TABS_H + 6 };
+            InvalidateRect(FHWnd, &topBand, FALSE);
+        }
+        SetCursor(LoadCursor(NULL, (newBtn >= 0 || newTab >= 0) ? IDC_HAND : IDC_ARROW));
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        FMainMouseTracking = false;
+        FPressedTitleBtn = -1;
+        if (FHoveredTitleBtn != -1 || FHoveredTab != -1)
+        {
+            FHoveredTitleBtn = -1;
+            FHoveredTab = -1;
+            RECT topBand = { 0, 0, 4096, TABS_TOP + TABS_H + 6 };
+            InvalidateRect(FHWnd, &topBand, FALSE);
+        }
+        return 0;
+
+    case WM_LBUTTONDOWN:
+    {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        FPressedTitleBtn = -1;
+        if (PtInRect(&FRcThemeBtn, pt))      FPressedTitleBtn = 0;
+        else if (PtInRect(&FRcMinBtn, pt))   FPressedTitleBtn = 1;
+        else if (PtInRect(&FRcMaxBtn, pt))   FPressedTitleBtn = 2;
+        else if (PtInRect(&FRcCloseBtn, pt)) FPressedTitleBtn = 3;
+
+        if (FPressedTitleBtn >= 0)
+            SetCapture(FHWnd);
+        return 0;
+    }
+
+    case WM_LBUTTONUP:
+    {
+        POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        if (GetCapture() == FHWnd)
+            ReleaseCapture();
+
+        int releasedBtn = -1;
+        if (PtInRect(&FRcThemeBtn, pt))      releasedBtn = 0;
+        else if (PtInRect(&FRcMinBtn, pt))   releasedBtn = 1;
+        else if (PtInRect(&FRcMaxBtn, pt))   releasedBtn = 2;
+        else if (PtInRect(&FRcCloseBtn, pt)) releasedBtn = 3;
+
+        int pressed = FPressedTitleBtn;
+        FPressedTitleBtn = -1;
+
+        if (pressed >= 0 && pressed == releasedBtn)
+        {
+            if (pressed == 0)      OnToggleTheme();
+            else if (pressed == 1) ShowWindow(FHWnd, SW_MINIMIZE);
+            else if (pressed == 2) ShowWindow(FHWnd, IsZoomed(FHWnd) ? SW_RESTORE : SW_MAXIMIZE);
+            else if (pressed == 3) DestroyWindow(FHWnd);
+            return 0;
+        }
+
+        for (int i = 0; i < 5; i++)
+        {
+            if (PtInRect(&FRcTabs[i], pt))
+            {
+                SwitchTab((TStatsTab)i, true);
+                return 0;
+            }
+        }
         return 0;
     }
 
     case WM_CTLCOLORSTATIC:
     {
+        TThemePalette pal = GetThemePalette(GetThemeMode());
         HDC hdc = (HDC)wParam;
-        HWND hCtrl = (HWND)lParam;
-        SetTextColor(hdc, (hCtrl == FStaticSub) ? C_TEXT_DIM : C_TEXT);
-        SetBkColor(hdc, C_BG);
+        SetTextColor(hdc, pal.TextDim);
+        SetBkColor(hdc, pal.Bg);
         return (LRESULT)FBgBrush;
     }
 
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
     {
+        TThemePalette pal = GetThemePalette(GetThemeMode());
         HDC hdc = (HDC)wParam;
-        SetTextColor(hdc, C_TEXT);
-        SetBkColor(hdc, C_CTRL_BG);
+        SetTextColor(hdc, pal.Text);
+        SetBkColor(hdc, pal.CtrlBg);
         return (LRESULT)FCtrlBrush;
     }
 
     case WM_CTLCOLORBTN:
     {
+        TThemePalette pal = GetThemePalette(GetThemeMode());
         HDC hdc = (HDC)wParam;
-        SetTextColor(hdc, C_TEXT);
-        SetBkColor(hdc, C_BG);
+        SetTextColor(hdc, pal.Text);
+        SetBkColor(hdc, pal.Bg);
         return (LRESULT)FBgBrush;
     }
 
     case WM_DRAWITEM:
     {
         LPDRAWITEMSTRUCT dis = (LPDRAWITEMSTRUCT)lParam;
-        if (dis && dis->CtlID >= IDC_TAB_TRACKS && dis->CtlID <= IDC_TAB_HEATMAP)
+        if (dis && dis->CtlType == ODT_BUTTON)
         {
-            OnDrawTabButton(dis);
+            OnDrawButton(dis);
             return TRUE;
         }
         break;
@@ -385,6 +699,27 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
                 PopulateData();
             else
                 ApplyFilterAndSort();
+            return 0;
+        }
+        else if (wParam == IDT_TAB_ANIM)
+        {
+            float targetX = (float)FRcTabs[(int)FActiveTab].left;
+            float targetW = (float)(FRcTabs[(int)FActiveTab].right - FRcTabs[(int)FActiveTab].left);
+            float dx = targetX - FTabAnimX;
+            float dw = targetW - FTabAnimW;
+            if (std::fabs(dx) < 0.8f && std::fabs(dw) < 0.8f)
+            {
+                FTabAnimX = targetX;
+                FTabAnimW = targetW;
+                KillTimer(FHWnd, IDT_TAB_ANIM);
+            }
+            else
+            {
+                FTabAnimX += dx * 0.35f;
+                FTabAnimW += dw * 0.35f;
+            }
+            RECT tabBand = { 0, TABS_TOP - 2, 600, TABS_TOP + TABS_H + 2 };
+            InvalidateRect(FHWnd, &tabBand, FALSE);
             return 0;
         }
         break;
@@ -410,52 +745,48 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
         LPNMHDR nm = (LPNMHDR)lParam;
         if (!nm) break;
 
-        // Custom draw SysHeader32 for dark header styling
+        if ((nm->hwndFrom == FDateFrom || nm->hwndFrom == FDateTo) && nm->code == DTN_DATETIMECHANGE)
+        {
+            if (FActiveTab == TAB_HISTORY)
+            {
+                if (FPeriodIndex != 5)
+                {
+                    FPeriodIndex = 5;
+                    if (FComboPeriod)
+                        SendMessageW(FComboPeriod, CB_SETCURSEL, 5, 0);
+                }
+                PopulateData();
+            }
+            return 0;
+        }
+
         if (nm->hwndFrom == FHeader && nm->code == NM_CUSTOMDRAW)
         {
             LPNMCUSTOMDRAW cd = (LPNMCUSTOMDRAW)lParam;
+            TThemePalette pal = GetThemePalette(GetThemeMode());
             switch (cd->dwDrawStage)
             {
             case CDDS_PREPAINT:
-                FillRect(cd->hdc, &cd->rc, FHeaderBrush);
-                return CDRF_NOTIFYITEMDRAW;
-
-            case CDDS_ITEMPREPAINT:
             {
-                FillRect(cd->hdc, &cd->rc, FHeaderBrush);
-                HPEN pen = CreatePen(PS_SOLID, 1, C_BORDER);
-                HPEN oldPen = (HPEN)SelectObject(cd->hdc, pen);
-                MoveToEx(cd->hdc, cd->rc.right - 1, cd->rc.top + 3, NULL);
-                LineTo(cd->hdc, cd->rc.right - 1, cd->rc.bottom - 3);
-                MoveToEx(cd->hdc, cd->rc.left, cd->rc.bottom - 1, NULL);
-                LineTo(cd->hdc, cd->rc.right, cd->rc.bottom - 1);
-                SelectObject(cd->hdc, oldPen);
-                DeleteObject(pen);
-
-                wchar_t text[128] = {0};
-                HDITEMW hdi = {0};
-                hdi.mask = HDI_TEXT | HDI_FORMAT;
-                hdi.pszText = text;
-                hdi.cchTextMax = 127;
-                Header_GetItem(FHeader, (int)cd->dwItemSpec, &hdi);
-
-                std::wstring caption = text;
-                if ((int)cd->dwItemSpec == FSortColumn)
-                    caption += FSortAscending ? L" ▲" : L" ▼";
-
-                RECT trc = cd->rc;
-                trc.left += 6;
-                trc.right -= 6;
-                SetBkMode(cd->hdc, TRANSPARENT);
-                SetTextColor(cd->hdc, ((int)cd->dwItemSpec == FSortColumn) ? RGB(0xFF, 0xFF, 0xFF) : C_TEXT);
-                HFONT oldF = (HFONT)SelectObject(cd->hdc, FBoldUIFont ? FBoldUIFont : FUIFont);
-                UINT fmt = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-                if (hdi.fmt & HDF_RIGHT) fmt |= DT_RIGHT;
-                else fmt |= DT_LEFT;
-                DrawTextW(cd->hdc, caption.c_str(), (int)caption.size(), &trc, fmt);
-                SelectObject(cd->hdc, oldF);
-                return CDRF_SKIPDEFAULT;
+                if (FGdiplusInitialized)
+                {
+                    Gdiplus::Graphics g(cd->hdc);
+                    Gdiplus::SolidBrush hdrBr(pal.GpHeaderBg);
+                    g.FillRectangle(&hdrBr, (INT)cd->rc.left, (INT)cd->rc.top,
+                        (INT)(cd->rc.right - cd->rc.left), (INT)(cd->rc.bottom - cd->rc.top));
+                    Gdiplus::Pen accentLine(pal.GpAccent, 1.5f);
+                    g.DrawLine(&accentLine, (float)cd->rc.left, (float)cd->rc.bottom - 1.0f,
+                        (float)cd->rc.right, (float)cd->rc.bottom - 1.0f);
+                }
+                else
+                {
+                    FillRect(cd->hdc, &cd->rc, FHeaderBrush);
+                }
+                return CDRF_NOTIFYITEMDRAW;
             }
+            case CDDS_ITEMPREPAINT:
+                DrawHeaderItem(cd);
+                return CDRF_SKIPDEFAULT;
             }
             return CDRF_DODEFAULT;
         }
@@ -494,10 +825,17 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
                             FDispBuf[511] = L'\0';
                             break;
                         case 3: swprintf(FDispBuf, 512, L"%d", e.Count); break;
-                        case 4: swprintf(FDispBuf, 512, L"%d", e.SkipCount); break;
-                        case 5: FormatDurationHMS(FDispBuf, 512, e.TotalPlayTime); break;
-                        case 6: FormatTrackLen(FDispBuf, 512, e.Duration); break;
-                        case 7: FormatOleDate(FDispBuf, 512, e.LastPlayDate); break;
+                        case 4:
+                        {
+                            double pct = TPlayCountDatabase::ComputeListenPercent(e);
+                            if (pct >= 0.0) swprintf(FDispBuf, 512, L"%d%%", (int)(pct + 0.5));
+                            else wcscpy(FDispBuf, L"-");
+                            break;
+                        }
+                        case 5: swprintf(FDispBuf, 512, L"%d", e.SkipCount); break;
+                        case 6: FormatDurationHMS(FDispBuf, 512, e.TotalPlayTime); break;
+                        case 7: FormatTrackLen(FDispBuf, 512, e.Duration); break;
+                        case 8: FormatOleDateShort(FDispBuf, 512, e.LastPlayDate); break;
                         }
                     }
                     else if (FActiveTab == TAB_ARTISTS && idx >= 0 && idx < (int)FAllArtists.size())
@@ -519,7 +857,7 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
                             swprintf(FDispBuf, 512, L"%.1f", avg);
                             break;
                         }
-                        case 6: FormatOleDate(FDispBuf, 512, a.LastPlayDate); break;
+                        case 6: FormatOleDateShort(FDispBuf, 512, a.LastPlayDate); break;
                         }
                     }
                     else if (FActiveTab == TAB_ALBUMS && idx >= 0 && idx < (int)FAllAlbums.size())
@@ -538,7 +876,7 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
                         case 2: swprintf(FDispBuf, 512, L"%d", al.TrackCount); break;
                         case 3: swprintf(FDispBuf, 512, L"%d", al.PlayCount); break;
                         case 4: FormatDurationHMS(FDispBuf, 512, al.TotalPlayTime); break;
-                        case 5: FormatOleDate(FDispBuf, 512, al.LastPlayDate); break;
+                        case 5: FormatOleDateShort(FDispBuf, 512, al.LastPlayDate); break;
                         }
                     }
                     else if (FActiveTab == TAB_HISTORY && idx >= 0 && idx < (int)FAllHistory.size())
@@ -582,25 +920,10 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
                 case CDDS_PREPAINT:
                     return CDRF_NOTIFYITEMDRAW;
                 case CDDS_ITEMPREPAINT:
-                {
-                    int row = (int)cd->nmcd.dwItemSpec;
-                    cd->clrText = C_TEXT;
-                    cd->clrTextBk = (row % 2 == 0) ? C_BG : C_BG_ALT;
-
-                    if (row >= 0 && row < (int)FViewIndices.size() && FActiveTab == TAB_HISTORY)
-                    {
-                        int idx = FViewIndices[row];
-                        if (idx >= 0 && idx < (int)FAllHistory.size() && FAllHistory[idx].EventType == 1)
-                            cd->clrText = C_TEXT_DIM;
-                    }
-
-                    if (cd->nmcd.uItemState & CDIS_SELECTED)
-                    {
-                        cd->clrTextBk = C_HIGHLIGHT;
-                        cd->clrText = RGB(0xFF, 0xFF, 0xFF);
-                    }
-                    return CDRF_NEWFONT;
-                }
+                    return CDRF_NOTIFYSUBITEMDRAW;
+                case CDDS_ITEMPREPAINT | CDDS_SUBITEM:
+                    DrawListCell(cd);
+                    return CDRF_SKIPDEFAULT;
                 }
                 return CDRF_DODEFAULT;
             }
@@ -642,6 +965,800 @@ LRESULT TPlayCountDialog::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lParam)
 }
 
 //---------------------------------------------------------------------
+// GDI+ Chrome, Titlebar, Dashboard Cards, Pill Tabs, Header & ListView
+//---------------------------------------------------------------------
+
+void TPlayCountDialog::FreeMainBuffer()
+{
+    if (FMainMemDC)
+    {
+        if (FMainOldBmp)
+        {
+            SelectObject(FMainMemDC, FMainOldBmp);
+            FMainOldBmp = NULL;
+        }
+        DeleteDC(FMainMemDC);
+        FMainMemDC = NULL;
+    }
+    if (FMainDib)
+    {
+        DeleteObject(FMainDib);
+        FMainDib = NULL;
+    }
+    FMainDibBits = NULL;
+    FMainBufW = 0;
+    FMainBufH = 0;
+}
+
+void TPlayCountDialog::EnsureMainBuffer(int w, int h)
+{
+    if (w <= 0 || h <= 0) return;
+    if (FMainMemDC && FMainDib && FMainBufW == w && FMainBufH == h)
+        return;
+
+    FreeMainBuffer();
+    HDC screenDC = GetDC(FHWnd);
+    if (!screenDC) return;
+
+    FMainMemDC = CreateCompatibleDC(screenDC);
+    if (FMainMemDC)
+    {
+        BITMAPINFO bmi = {};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        FMainDib = CreateDIBSection(FMainMemDC, &bmi, DIB_RGB_COLORS, &FMainDibBits, NULL, 0);
+        if (FMainDib && FMainDibBits)
+        {
+            FMainOldBmp = SelectObject(FMainMemDC, FMainDib);
+            FMainBufW = w;
+            FMainBufH = h;
+        }
+        else
+        {
+            FreeMainBuffer();
+        }
+    }
+    ReleaseDC(FHWnd, screenDC);
+}
+
+void TPlayCountDialog::OnPaint()
+{
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(FHWnd, &ps);
+    RECT rc = {};
+    GetClientRect(FHWnd, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+
+    if (w > 0 && h > 0 && FGdiplusInitialized)
+    {
+        EnsureMainBuffer(w, h);
+        if (FMainMemDC && FMainDibBits)
+        {
+            {
+                Gdiplus::Bitmap buffer(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(FMainDibBits));
+                Gdiplus::Graphics g(&buffer);
+                DrawChromeAndDashboard(g, w, h);
+            }
+            GdiFlush();
+            BitBlt(hdc, 0, 0, w, h, FMainMemDC, 0, 0, SRCCOPY);
+        }
+    }
+    else if (FBgBrush)
+    {
+        FillRect(hdc, &rc, FBgBrush);
+    }
+
+    EndPaint(FHWnd, &ps);
+}
+
+void TPlayCountDialog::DrawChromeAndDashboard(Gdiplus::Graphics& g, int w, int h)
+{
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
+    TThemePalette pal = GetThemePalette(GetThemeMode());
+    g.Clear(pal.GpBg);
+
+    DrawTitleBar(g, w);
+    DrawDashboardCards(g, w);
+    DrawPillTabs(g);
+
+    // Subtle 1px outer border around borderless window
+    Gdiplus::Pen framePen(pal.GpBorder, 1.0f);
+    g.DrawRectangle(&framePen, 0.5f, 0.5f, (float)w - 1.5f, (float)h - 1.5f);
+}
+
+void TPlayCountDialog::DrawTitleBar(Gdiplus::Graphics& g, int w)
+{
+    TThemePalette pal = GetThemePalette(GetThemeMode());
+
+    Gdiplus::SolidBrush titleBg(pal.GpTitleBg);
+    g.FillRectangle(&titleBg, 0, 0, w, TITLEBAR_H);
+
+    Gdiplus::Pen sepPen(pal.GpBorder, 1.0f);
+    g.DrawLine(&sepPen, 0.0f, (float)TITLEBAR_H - 0.5f, (float)w, (float)TITLEBAR_H - 0.5f);
+
+    // Left 16x16 plugin icon + title ("Segoe UI Semibold", 12pt)
+    DrawPluginIcon16(g, 14.0f, (TITLEBAR_H - 16.0f) * 0.5f);
+
+    Gdiplus::FontFamily ff(L"Segoe UI");
+    Gdiplus::Font titleFont(&ff, 12.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPoint);
+    Gdiplus::SolidBrush titleBrush(pal.GpText);
+    Gdiplus::StringFormat sf;
+    sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+
+    Gdiplus::RectF titleRc(38.0f, 0.0f, (float)(w - 220), (float)TITLEBAR_H);
+    g.DrawString(L"PlayCount Tracker", -1, &titleFont, titleRc, &sf, &titleBrush);
+
+    // Right-side buttons: Theme, Minimize, Maximize, Close
+    auto drawBtnBg = [&](const RECT& r, int btnId, bool isClose) {
+        if (FHoveredTitleBtn == btnId)
+        {
+            Gdiplus::SolidBrush hb(isClose ? pal.GpCloseHover : pal.GpBtnHover);
+            g.FillRectangle(&hb, (INT)r.left, (INT)r.top,
+                (INT)(r.right - r.left), (INT)(r.bottom - r.top));
+        }
+    };
+
+    drawBtnBg(FRcThemeBtn, 0, false);
+    drawBtnBg(FRcMinBtn,   1, false);
+    drawBtnBg(FRcMaxBtn,   2, false);
+    drawBtnBg(FRcCloseBtn, 3, true);
+
+    Gdiplus::Color iconCol = pal.GpTextDim;
+    Gdiplus::Color iconHoverCol = pal.GpText;
+
+    // 0: Theme toggle icon (sun in dark mode -> switch to light, crescent in light mode -> switch to dark)
+    {
+        float cx = (FRcThemeBtn.left + FRcThemeBtn.right) * 0.5f;
+        float cy = (FRcThemeBtn.top + FRcThemeBtn.bottom) * 0.5f;
+        Gdiplus::Color c = (FHoveredTitleBtn == 0) ? iconHoverCol : iconCol;
+        Gdiplus::Pen p(c, 1.4f);
+        if (pal.IsDark)
+        {
+            g.DrawEllipse(&p, cx - 3.5f, cy - 3.5f, 7.0f, 7.0f);
+            for (int k = 0; k < 8; k++)
+            {
+                float ang = (float)k * 3.14159265f / 4.0f;
+                g.DrawLine(&p, cx + std::cos(ang) * 5.2f, cy + std::sin(ang) * 5.2f,
+                               cx + std::cos(ang) * 6.8f, cy + std::sin(ang) * 6.8f);
+            }
+        }
+        else
+        {
+            Gdiplus::SolidBrush mb(c);
+            g.FillEllipse(&mb, cx - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+            Gdiplus::SolidBrush cut(FHoveredTitleBtn == 0 ? pal.GpBtnHover : pal.GpTitleBg);
+            g.FillEllipse(&cut, cx - 1.5f, cy - 6.0f, 9.0f, 9.0f);
+        }
+    }
+
+    // 1: Minimize
+    {
+        float cx = (FRcMinBtn.left + FRcMinBtn.right) * 0.5f;
+        float cy = (FRcMinBtn.top + FRcMinBtn.bottom) * 0.5f;
+        Gdiplus::Pen p((FHoveredTitleBtn == 1) ? iconHoverCol : iconCol, 1.4f);
+        g.DrawLine(&p, cx - 5.0f, cy + 0.5f, cx + 5.0f, cy + 0.5f);
+    }
+
+    // 2: Maximize / Restore
+    {
+        float cx = (FRcMaxBtn.left + FRcMaxBtn.right) * 0.5f;
+        float cy = (FRcMaxBtn.top + FRcMaxBtn.bottom) * 0.5f;
+        Gdiplus::Pen p((FHoveredTitleBtn == 2) ? iconHoverCol : iconCol, 1.3f);
+        if (IsZoomed(FHWnd))
+        {
+            g.DrawRectangle(&p, cx - 3.0f, cy - 5.0f, 8.0f, 8.0f);
+            g.DrawRectangle(&p, cx - 5.0f, cy - 3.0f, 8.0f, 8.0f);
+        }
+        else
+        {
+            g.DrawRectangle(&p, cx - 4.5f, cy - 4.5f, 9.0f, 9.0f);
+        }
+    }
+
+    // 3: Close
+    {
+        float cx = (FRcCloseBtn.left + FRcCloseBtn.right) * 0.5f;
+        float cy = (FRcCloseBtn.top + FRcCloseBtn.bottom) * 0.5f;
+        Gdiplus::Color c = (FHoveredTitleBtn == 3) ? Gdiplus::Color(255, 0xFF, 0xFF, 0xFF) : iconCol;
+        Gdiplus::Pen p(c, 1.5f);
+        g.DrawLine(&p, cx - 4.5f, cy - 4.5f, cx + 4.5f, cy + 4.5f);
+        g.DrawLine(&p, cx + 4.5f, cy - 4.5f, cx - 4.5f, cy + 4.5f);
+    }
+}
+
+void TPlayCountDialog::DrawDashboardCards(Gdiplus::Graphics& g, int w)
+{
+    TThemePalette pal = GetThemePalette(GetThemeMode());
+    bool ru = FPlugin && FPlugin->IsRussian();
+
+    const float margin = 14.0f;
+    const float gap = 12.0f;
+    float cardW = ((float)w - margin * 2.0f - gap * 3.0f) / 4.0f;
+    if (cardW < 120.0f) cardW = 120.0f;
+
+    struct CardInfo
+    {
+        std::wstring Label;
+        std::wstring Value;
+        std::wstring Sub;
+        int IconType; // 0=plays, 1=clock, 2=avg, 3=artist
+    };
+
+    CardInfo cards[4];
+    wchar_t vbuf[128], sbuf[128];
+
+    // Card 1: Total Played
+    cards[0].Label = ru ? L"Всего прослушано" : L"Total Played";
+    swprintf(vbuf, 128, L"%d", FSummaryStats.TotalPlays);
+    cards[0].Value = vbuf;
+    swprintf(sbuf, 128, ru ? L"Треков в базе: %d" : L"Active tracks: %d", FSummaryStats.ActiveTrackCount);
+    cards[0].Sub = sbuf;
+    cards[0].IconType = 0;
+
+    // Card 2: Total Time (hours)
+    cards[1].Label = ru ? L"Общее время" : L"Total Time";
+    double hours = FSummaryStats.TotalPlayTime / 3600.0;
+    swprintf(vbuf, 128, ru ? L"%.1f ч" : L"%.1f h", hours);
+    cards[1].Value = vbuf;
+    wchar_t todayBuf[48];
+    FormatDurationHMS(todayBuf, 48, FSummaryStats.TimeToday);
+    swprintf(sbuf, 128, ru ? L"Сегодня: %s (%d)" : L"Today: %s (%d)", todayBuf, FSummaryStats.PlaysToday);
+    cards[1].Sub = sbuf;
+    cards[1].IconType = 1;
+
+    // Card 3: Average Track (minutes)
+    cards[2].Label = ru ? L"Средний трек" : L"Average Track";
+    double avgMin = FSummaryStats.AvgTrackDurationSec / 60.0;
+    swprintf(vbuf, 128, ru ? L"%.1f мин" : L"%.1f min", avgMin);
+    cards[2].Value = vbuf;
+    swprintf(sbuf, 128, ru ? L"Пропусков: %d" : L"Skips: %d", FSummaryStats.TotalSkips);
+    cards[2].Sub = sbuf;
+    cards[2].IconType = 2;
+
+    // Card 4: Favorite Artist
+    cards[3].Label = ru ? L"Любимый артист" : L"Favorite Artist";
+    cards[3].Value = FSummaryStats.FavoriteArtist.empty() ? L"—" : FSummaryStats.FavoriteArtist;
+    if (FSummaryStats.FavoriteArtistPlays > 0)
+        swprintf(sbuf, 128, ru ? L"Прослушиваний: %d" : L"Plays: %d", FSummaryStats.FavoriteArtistPlays);
+    else if (FActiveTab == TAB_TRACKS && FHeatmapDateYear > 0)
+        swprintf(sbuf, 128, L"%02d.%02d.%04d", FHeatmapDateDay, FHeatmapDateMonth, FHeatmapDateYear);
+    else
+        swprintf(sbuf, 128, ru ? L"Нет данных" : L"No data yet");
+    cards[3].Sub = sbuf;
+    cards[3].IconType = 3;
+
+    Gdiplus::FontFamily ff(L"Segoe UI");
+    Gdiplus::Font lblFont(&ff, 11.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font valFont(&ff, 21.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font subFont(&ff, 11.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+
+    Gdiplus::SolidBrush cardBgBr(pal.GpCardBg);
+    Gdiplus::Pen cardBorderPen(pal.GpCardBorder, 1.0f);
+    Gdiplus::SolidBrush lblBr(pal.GpTextDim);
+    Gdiplus::SolidBrush valBr(pal.GpText);
+    Gdiplus::SolidBrush badgeBgBr(Gdiplus::Color(35, 0x8B, 0x00, 0x00));
+    Gdiplus::Pen badgeAccentPen(pal.GpAccentLight, 1.6f);
+    Gdiplus::SolidBrush badgeAccentBr(pal.GpAccentLight);
+
+    Gdiplus::StringFormat sfClip;
+    sfClip.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    sfClip.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+
+    for (int i = 0; i < 4; i++)
+    {
+        float x = margin + (float)i * (cardW + gap);
+        float y = (float)CARDS_TOP;
+        Gdiplus::RectF cardRc(x, y, cardW, (float)CARDS_H);
+
+        // Soft multi-layer shadow
+        for (int sh = 2; sh >= 1; sh--)
+        {
+            Gdiplus::GraphicsPath sp;
+            Gdiplus::RectF sr(x + (float)sh * 0.6f, y + (float)sh * 1.5f, cardW, (float)CARDS_H);
+            AddRoundedRectPath(sp, sr, 8.0f);
+            Gdiplus::SolidBrush sb(Gdiplus::Color(pal.GpCardShadow.GetA() / sh, 0, 0, 0));
+            g.FillPath(&sb, &sp);
+        }
+
+        Gdiplus::GraphicsPath cp;
+        AddRoundedRectPath(cp, cardRc, 8.0f);
+        g.FillPath(&cardBgBr, &cp);
+        g.DrawPath(&cardBorderPen, &cp);
+
+        // Subtle left accent bar on top-left or icon pill on top-right
+        float badgeSz = 28.0f;
+        float bx = x + cardW - badgeSz - 12.0f;
+        float by = y + 11.0f;
+        Gdiplus::GraphicsPath bp;
+        AddRoundedRectPath(bp, Gdiplus::RectF(bx, by, badgeSz, badgeSz), 7.0f);
+        g.FillPath(&badgeBgBr, &bp);
+
+        float icx = bx + badgeSz * 0.5f;
+        float icy = by + badgeSz * 0.5f;
+        if (cards[i].IconType == 0)
+        {
+            // Play triangle / bars
+            Gdiplus::PointF pts[3] = {
+                Gdiplus::PointF(icx - 3.5f, icy - 5.0f),
+                Gdiplus::PointF(icx + 5.5f, icy),
+                Gdiplus::PointF(icx - 3.5f, icy + 5.0f)
+            };
+            g.FillPolygon(&badgeAccentBr, pts, 3);
+        }
+        else if (cards[i].IconType == 1)
+        {
+            // Clock
+            g.DrawEllipse(&badgeAccentPen, icx - 6.0f, icy - 6.0f, 12.0f, 12.0f);
+            g.DrawLine(&badgeAccentPen, icx, icy, icx, icy - 3.5f);
+            g.DrawLine(&badgeAccentPen, icx, icy, icx + 3.0f, icy + 1.5f);
+        }
+        else if (cards[i].IconType == 2)
+        {
+            // Equalizer waveform bars
+            g.FillRectangle(&badgeAccentBr, icx - 5.5f, icy - 1.0f, 2.5f, 6.0f);
+            g.FillRectangle(&badgeAccentBr, icx - 1.2f, icy - 5.0f, 2.5f, 10.0f);
+            g.FillRectangle(&badgeAccentBr, icx + 3.1f, icy - 3.0f, 2.5f, 8.0f);
+        }
+        else
+        {
+            // Star
+            Gdiplus::PointF pts[10];
+            for (int k = 0; k < 10; k++)
+            {
+                float r = (k % 2 == 0) ? 6.5f : 2.8f;
+                float ang = -3.14159265f / 2.0f + (float)k * 3.14159265f / 5.0f;
+                pts[k] = Gdiplus::PointF(icx + std::cos(ang) * r, icy + std::sin(ang) * r);
+            }
+            g.FillPolygon(&badgeAccentBr, pts, 10);
+        }
+
+        Gdiplus::RectF lblRc(x + 14.0f, y + 11.0f, cardW - badgeSz - 30.0f, 16.0f);
+        g.DrawString(cards[i].Label.c_str(), -1, &lblFont, lblRc, &sfClip, &lblBr);
+
+        Gdiplus::RectF valRc(x + 14.0f, y + 30.0f, cardW - 28.0f, 28.0f);
+        g.DrawString(cards[i].Value.c_str(), -1, &valFont, valRc, &sfClip, &valBr);
+
+        Gdiplus::RectF subRc(x + 14.0f, y + 60.0f, cardW - 28.0f, 16.0f);
+        g.DrawString(cards[i].Sub.c_str(), -1, &subFont, subRc, &sfClip, &lblBr);
+    }
+}
+
+void TPlayCountDialog::DrawPillTabs(Gdiplus::Graphics& g)
+{
+    TThemePalette pal = GetThemePalette(GetThemeMode());
+    bool ru = FPlugin && FPlugin->IsRussian();
+
+    const wchar_t* labelsRu[5] = { L"Треки", L"Исполнители", L"Альбомы", L"История", L"Активность" };
+    const wchar_t* labelsEn[5] = { L"Tracks", L"Artists", L"Albums", L"History", L"Activity" };
+
+    Gdiplus::FontFamily ff(L"Segoe UI");
+    Gdiplus::Font tabFont(&ff, 12.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font tabActiveFont(&ff, 12.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+
+    Gdiplus::StringFormat sfCenter;
+    sfCenter.SetAlignment(Gdiplus::StringAlignmentCenter);
+    sfCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+    // Draw hover backgrounds for inactive hovered tabs
+    for (int i = 0; i < 5; i++)
+    {
+        if (i != (int)FActiveTab && i == FHoveredTab)
+        {
+            Gdiplus::RectF hr((float)FRcTabs[i].left, (float)FRcTabs[i].top,
+                (float)(FRcTabs[i].right - FRcTabs[i].left), (float)(FRcTabs[i].bottom - FRcTabs[i].top));
+            Gdiplus::GraphicsPath hp;
+            AddRoundedRectPath(hp, hr, hr.Height * 0.5f);
+            Gdiplus::SolidBrush hbr(pal.GpTabHoverBg);
+            g.FillPath(&hbr, &hp);
+        }
+    }
+
+    // Animated #8B0000 active pill
+    if (!FTabAnimInit)
+    {
+        FTabAnimX = (float)FRcTabs[(int)FActiveTab].left;
+        FTabAnimW = (float)(FRcTabs[(int)FActiveTab].right - FRcTabs[(int)FActiveTab].left);
+        FTabAnimInit = true;
+    }
+
+    Gdiplus::RectF pillRc(FTabAnimX, (float)TABS_TOP, FTabAnimW, (float)TABS_H);
+    Gdiplus::GraphicsPath pillPath;
+    AddRoundedRectPath(pillPath, pillRc, pillRc.Height * 0.5f);
+    Gdiplus::SolidBrush activeBr(pal.GpAccent); // #8B0000
+    g.FillPath(&activeBr, &pillPath);
+
+    // Tab labels
+    Gdiplus::SolidBrush activeTextBr(Gdiplus::Color(255, 0xFF, 0xFF, 0xFF));
+    Gdiplus::SolidBrush inactiveTextBr(pal.GpTabInactiveText);
+
+    for (int i = 0; i < 5; i++)
+    {
+        Gdiplus::RectF tr((float)FRcTabs[i].left, (float)FRcTabs[i].top,
+            (float)(FRcTabs[i].right - FRcTabs[i].left), (float)(FRcTabs[i].bottom - FRcTabs[i].top));
+        bool active = (i == (int)FActiveTab);
+        g.DrawString(ru ? labelsRu[i] : labelsEn[i], -1,
+            active ? &tabActiveFont : &tabFont,
+            tr, &sfCenter, active ? &activeTextBr : &inactiveTextBr);
+    }
+}
+
+void TPlayCountDialog::DrawHeaderItem(NMCUSTOMDRAW* cd)
+{
+    if (!FGdiplusInitialized || !FHeader) return;
+    TThemePalette pal = GetThemePalette(GetThemeMode());
+    int col = (int)cd->dwItemSpec;
+
+    Gdiplus::Graphics g(cd->hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
+    Gdiplus::RectF rc((float)cd->rc.left, (float)cd->rc.top,
+        (float)(cd->rc.right - cd->rc.left), (float)(cd->rc.bottom - cd->rc.top));
+
+    Gdiplus::SolidBrush bgBr(pal.GpHeaderBg);
+    g.FillRectangle(&bgBr, rc);
+
+    // Subtle vertical divider & bottom accent line
+    Gdiplus::Pen sepPen(pal.GpBorder, 1.0f);
+    g.DrawLine(&sepPen, rc.GetRight() - 1.0f, rc.Y + 4.0f, rc.GetRight() - 1.0f, rc.GetBottom() - 4.0f);
+
+    bool isSort = (col == FSortColumn);
+    Gdiplus::Pen bottomPen(isSort ? pal.GpAccentLight : pal.GpAccent, isSort ? 2.0f : 1.0f);
+    g.DrawLine(&bottomPen, rc.X, rc.GetBottom() - 1.0f, rc.GetRight(), rc.GetBottom() - 1.0f);
+
+    wchar_t text[128] = {0};
+    HDITEMW hdi = {0};
+    hdi.mask = HDI_TEXT | HDI_FORMAT;
+    hdi.pszText = text;
+    hdi.cchTextMax = 127;
+    Header_GetItem(FHeader, col, &hdi);
+
+    std::wstring caption = text;
+    if (isSort)
+        caption += FSortAscending ? L" ▲" : L" ▼";
+
+    Gdiplus::FontFamily ff(L"Segoe UI");
+    Gdiplus::Font hdrFont(&ff, 10.0f, isSort ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+    Gdiplus::SolidBrush txtBr(isSort ? pal.GpText : pal.GpHeaderText);
+
+    Gdiplus::StringFormat sf;
+    sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    sf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    sf.SetAlignment((hdi.fmt & HDF_RIGHT) ? Gdiplus::StringAlignmentFar : Gdiplus::StringAlignmentNear);
+
+    Gdiplus::RectF textRc(rc.X + 8.0f, rc.Y, (std::max)(4.0f, rc.Width - 16.0f), rc.Height);
+    g.DrawString(caption.c_str(), -1, &hdrFont, textRc, &sf, &txtBr);
+}
+
+void TPlayCountDialog::DrawListCell(NMLVCUSTOMDRAW* cd)
+{
+    int row = (int)cd->nmcd.dwItemSpec;
+    int col = cd->iSubItem;
+    if (row < 0 || row >= (int)FViewIndices.size()) return;
+
+    TThemePalette pal = GetThemePalette(GetThemeMode());
+
+    RECT cellRc = {};
+    ListView_GetSubItemRect(FListView, row, col, LVIR_BOUNDS, &cellRc);
+    if (col == 0)
+        cellRc.right = cellRc.left + ListView_GetColumnWidth(FListView, 0);
+
+    int cw = cellRc.right - cellRc.left;
+    int ch = cellRc.bottom - cellRc.top;
+    if (cw <= 0 || ch <= 0) return;
+
+    bool selected = (ListView_GetItemState(FListView, row, LVIS_SELECTED) & LVIS_SELECTED) != 0;
+    bool hovered = (row == FHoverRow);
+
+    Gdiplus::Color rowBg = (row % 2 == 0) ? pal.GpRowEven : pal.GpRowOdd;
+    if (hovered)
+        rowBg = pal.GpRowHover;
+    if (selected)
+        rowBg = AlphaBlendColor(rowBg, pal.GpRowSelected);
+
+    Gdiplus::Graphics g(cd->nmcd.hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
+    Gdiplus::RectF r((float)cellRc.left, (float)cellRc.top, (float)cw, (float)ch);
+    Gdiplus::SolidBrush bgBr(rowBg);
+    g.FillRectangle(&bgBr, r);
+
+    // Subtle row bottom divider
+    Gdiplus::Pen rowSep(Gdiplus::Color(pal.IsDark ? 26 : 18, pal.IsDark ? 255 : 0, pal.IsDark ? 255 : 0, pal.IsDark ? 255 : 0), 1.0f);
+    g.DrawLine(&rowSep, r.X, r.GetBottom() - 0.5f, r.GetRight(), r.GetBottom() - 0.5f);
+
+    int idx = FViewIndices[row];
+    bool ru = FPlugin && FPlugin->IsRussian();
+
+    Gdiplus::FontFamily ff(L"Segoe UI");
+    Gdiplus::Font cellFont(&ff, 12.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::Font smallFont(&ff, 9.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font subPctFont(&ff, 11.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+
+    Gdiplus::Color textCol = selected ? Gdiplus::Color(255, 0xFF, 0xFF, 0xFF) : pal.GpText;
+    Gdiplus::Color dimCol = selected ? Gdiplus::Color(220, 0xEE, 0xEE, 0xEE) : pal.GpTextDim;
+    Gdiplus::SolidBrush textBr(textCol);
+    Gdiplus::SolidBrush dimBr(dimCol);
+
+    LVCOLUMNW lvc = {0};
+    lvc.mask = LVCF_FMT;
+    ListView_GetColumn(FListView, col, &lvc);
+    bool alignRight = ((lvc.fmt & LVCFMT_JUSTIFYMASK) == LVCFMT_RIGHT);
+
+    Gdiplus::StringFormat sf;
+    sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    sf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    sf.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    sf.SetAlignment(alignRight ? Gdiplus::StringAlignmentFar : Gdiplus::StringAlignmentNear);
+
+    auto drawFormatIconAndRank = [&](const std::wstring& uri) {
+        std::wstring fmt = DetectAudioFormatTag(uri);
+        Gdiplus::Color badgeCol = GetFormatBadgeColor(fmt);
+        float bw = 34.0f, bh = 16.0f;
+        float bx = r.X + 6.0f;
+        float by = r.Y + (r.Height - bh) * 0.5f;
+
+        Gdiplus::GraphicsPath bp;
+        AddRoundedRectPath(bp, Gdiplus::RectF(bx, by, bw, bh), 4.0f);
+        Gdiplus::SolidBrush bbr(badgeCol);
+        g.FillPath(&bbr, &bp);
+
+        Gdiplus::StringFormat sfB;
+        sfB.SetAlignment(Gdiplus::StringAlignmentCenter);
+        sfB.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        Gdiplus::SolidBrush whiteBr(Gdiplus::Color(255, 0xFF, 0xFF, 0xFF));
+        g.DrawString(fmt.c_str(), -1, &smallFont, Gdiplus::RectF(bx, by, bw, bh), &sfB, &whiteBr);
+
+        wchar_t numBuf[16];
+        swprintf(numBuf, 16, L"%d", row + 1);
+        Gdiplus::StringFormat sfR;
+        sfR.SetAlignment(Gdiplus::StringAlignmentFar);
+        sfR.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        Gdiplus::RectF nrc(bx + bw + 4.0f, r.Y, (std::max)(8.0f, r.Width - (bw + 14.0f)), r.Height);
+        g.DrawString(numBuf, -1, &cellFont, nrc, &sfR, &dimBr);
+    };
+
+    if (FActiveTab == TAB_TRACKS && idx >= 0 && idx < (int)FAllTracks.size())
+    {
+        const TPlayEntry& e = FAllTracks[idx];
+        const std::wstring& uri = e.DisplayURI.empty() ? e.URI : e.DisplayURI;
+        double pct = TPlayCountDatabase::ComputeListenPercent(e);
+
+        if (col == 0)
+        {
+            drawFormatIconAndRank(uri);
+            return;
+        }
+        if (col == 1)
+        {
+            std::wstring disp = FormatTrackDisplay(e);
+            float textH = (pct >= 0.0) ? (r.Height - 6.0f) : r.Height;
+            Gdiplus::RectF trc(r.X + 8.0f, r.Y + 1.0f, (std::max)(8.0f, r.Width - 16.0f), textH);
+            g.DrawString(disp.c_str(), -1, &cellFont, trc, &sf, &textBr);
+
+            if (pct >= 0.0)
+            {
+                float barX = r.X + 8.0f;
+                float barW = (std::max)(16.0f, r.Width - 16.0f);
+                float barY = r.GetBottom() - 4.5f;
+                Gdiplus::SolidBrush trackBr(pal.GpProgressBg);
+                g.FillRectangle(&trackBr, barX, barY, barW, 2.0f);
+                float fillW = barW * (float)(pct / 100.0);
+                if (fillW > 0.5f)
+                {
+                    Gdiplus::SolidBrush fillBr(selected ? Gdiplus::Color(255, 0xFF, 0x8A, 0x80) : pal.GpAccentLight);
+                    g.FillRectangle(&fillBr, barX, barY, fillW, 2.0f);
+                }
+            }
+            return;
+        }
+        if (col == 4) // % прослушано progress bar
+        {
+            float padX = 8.0f;
+            float pctTxtW = 36.0f;
+            float barW = (std::max)(16.0f, r.Width - padX * 2.0f - pctTxtW - 6.0f);
+            float barH = 7.0f;
+            float barX = r.X + padX;
+            float barY = r.Y + (r.Height - barH) * 0.5f;
+
+            Gdiplus::GraphicsPath trackP;
+            AddRoundedRectPath(trackP, Gdiplus::RectF(barX, barY, barW, barH), 3.5f);
+            Gdiplus::SolidBrush trackBr(pal.GpProgressBg);
+            g.FillPath(&trackBr, &trackP);
+
+            if (pct > 0.0)
+            {
+                float fw = barW * (float)(pct / 100.0);
+                if (fw < 4.0f) fw = 4.0f;
+                Gdiplus::GraphicsPath fillP;
+                AddRoundedRectPath(fillP, Gdiplus::RectF(barX, barY, fw, barH), 3.5f);
+                Gdiplus::SolidBrush fillBr(selected ? Gdiplus::Color(255, 0xFF, 0x8A, 0x80) : pal.GpAccentLight);
+                g.FillPath(&fillBr, &fillP);
+            }
+
+            wchar_t pbuf[16];
+            if (pct >= 0.0) swprintf(pbuf, 16, L"%d%%", (int)(pct + 0.5));
+            else wcscpy(pbuf, L"-");
+            Gdiplus::StringFormat sfP;
+            sfP.SetAlignment(Gdiplus::StringAlignmentFar);
+            sfP.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            g.DrawString(pbuf, -1, &subPctFont,
+                Gdiplus::RectF(r.GetRight() - padX - pctTxtW, r.Y, pctTxtW, r.Height), &sfP, &textBr);
+            return;
+        }
+
+        wchar_t buf[512] = {0};
+        switch (col)
+        {
+        case 2: wcsncpy(buf, e.Album.empty() ? L"-" : e.Album.c_str(), 511); break;
+        case 3: swprintf(buf, 512, L"%d", e.Count); break;
+        case 5: swprintf(buf, 512, L"%d", e.SkipCount); break;
+        case 6: FormatDurationHMS(buf, 512, e.TotalPlayTime); break;
+        case 7: FormatTrackLen(buf, 512, e.Duration); break;
+        case 8: FormatOleDateShort(buf, 512, e.LastPlayDate); break;
+        }
+        Gdiplus::RectF trc(r.X + 8.0f, r.Y, (std::max)(8.0f, r.Width - 16.0f), r.Height);
+        g.DrawString(buf, -1, &cellFont, trc, &sf, (col == 2 || col == 5 || col == 7 || col == 8) ? &dimBr : &textBr);
+        return;
+    }
+
+    if (FActiveTab == TAB_HISTORY && idx >= 0 && idx < (int)FAllHistory.size())
+    {
+        const TPlayHistoryEvent& ev = FAllHistory[idx];
+        auto it = FTrackLookup.find(ev.URI);
+        if (col == 0)
+        {
+            std::wstring uri = (it != FTrackLookup.end() && it->second < FAllTracks.size())
+                ? (FAllTracks[it->second].DisplayURI.empty() ? FAllTracks[it->second].URI : FAllTracks[it->second].DisplayURI)
+                : ev.URI;
+            drawFormatIconAndRank(uri);
+            return;
+        }
+        if (col == 2)
+        {
+            bool isPlay = (ev.EventType == 0);
+            const wchar_t* label = isPlay ? (ru ? L"Прослушан" : L"Play") : (ru ? L"Пропущен" : L"Skip");
+            Gdiplus::Color pillCol = isPlay
+                ? Gdiplus::Color(255, 0x8B, 0x00, 0x00)
+                : (pal.IsDark ? Gdiplus::Color(255, 0x45, 0x45, 0x4C) : Gdiplus::Color(255, 0x90, 0x95, 0xA0));
+            Gdiplus::GraphicsPath pp;
+            Gdiplus::RectF pr(r.X + 8.0f, r.Y + (r.Height - 18.0f) * 0.5f, (std::min)(78.0f, r.Width - 16.0f), 18.0f);
+            AddRoundedRectPath(pp, pr, 9.0f);
+            Gdiplus::SolidBrush pbr(pillCol);
+            g.FillPath(&pbr, &pp);
+            Gdiplus::StringFormat sfC;
+            sfC.SetAlignment(Gdiplus::StringAlignmentCenter);
+            sfC.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            Gdiplus::SolidBrush wb(Gdiplus::Color(255, 0xFF, 0xFF, 0xFF));
+            g.DrawString(label, -1, &subPctFont, pr, &sfC, &wb);
+            return;
+        }
+
+        wchar_t buf[512] = {0};
+        switch (col)
+        {
+        case 1: FormatOleDate(buf, 512, ev.Timestamp); break;
+        case 3:
+        {
+            std::wstring disp = (it != FTrackLookup.end() && it->second < FAllTracks.size())
+                ? FormatTrackDisplay(FAllTracks[it->second])
+                : TPlayCountDatabase::ExtractFileName(ev.URI);
+            wcsncpy(buf, disp.c_str(), 511);
+            break;
+        }
+        case 4: FormatDurationHMS(buf, 512, ev.ListenedSeconds); break;
+        case 5: wcsncpy(buf, ev.URI.c_str(), 511); break;
+        }
+        Gdiplus::RectF trc(r.X + 8.0f, r.Y, (std::max)(8.0f, r.Width - 16.0f), r.Height);
+        g.DrawString(buf, -1, &cellFont, trc, &sf, (ev.EventType == 1 || col == 5) ? &dimBr : &textBr);
+        return;
+    }
+
+    // TAB_ARTISTS / TAB_ALBUMS fallback using LVN_GETDISPINFO buffer logic
+    wchar_t buf[512] = {0};
+    if (FActiveTab == TAB_ARTISTS && idx >= 0 && idx < (int)FAllArtists.size())
+    {
+        const ArtistStat& a = FAllArtists[idx];
+        switch (col)
+        {
+        case 0: swprintf(buf, 512, L"%d", row + 1); break;
+        case 1: wcsncpy(buf, a.Name.c_str(), 511); break;
+        case 2: swprintf(buf, 512, L"%d", a.TrackCount); break;
+        case 3: swprintf(buf, 512, L"%d", a.PlayCount); break;
+        case 4: FormatDurationHMS(buf, 512, a.TotalPlayTime); break;
+        case 5:
+        {
+            double avg = (a.TrackCount > 0) ? ((double)a.PlayCount / a.TrackCount) : 0.0;
+            swprintf(buf, 512, L"%.1f", avg);
+            break;
+        }
+        case 6: FormatOleDateShort(buf, 512, a.LastPlayDate); break;
+        }
+    }
+    else if (FActiveTab == TAB_ALBUMS && idx >= 0 && idx < (int)FAllAlbums.size())
+    {
+        const AlbumStat& al = FAllAlbums[idx];
+        switch (col)
+        {
+        case 0: swprintf(buf, 512, L"%d", row + 1); break;
+        case 1:
+        {
+            std::wstring disp = al.Artist + L" — " + al.Album;
+            wcsncpy(buf, disp.c_str(), 511);
+            break;
+        }
+        case 2: swprintf(buf, 512, L"%d", al.TrackCount); break;
+        case 3: swprintf(buf, 512, L"%d", al.PlayCount); break;
+        case 4: FormatDurationHMS(buf, 512, al.TotalPlayTime); break;
+        case 5: FormatOleDateShort(buf, 512, al.LastPlayDate); break;
+        }
+    }
+
+    Gdiplus::RectF trc(r.X + 8.0f, r.Y, (std::max)(8.0f, r.Width - 16.0f), r.Height);
+    g.DrawString(buf, -1, &cellFont, trc, &sf, (col == 0) ? &dimBr : &textBr);
+}
+
+void TPlayCountDialog::OnDrawButton(LPDRAWITEMSTRUCT dis)
+{
+    if (!dis) return;
+    TThemePalette pal = GetThemePalette(GetThemeMode());
+
+    if (FGdiplusInitialized)
+    {
+        Gdiplus::Graphics g(dis->hDC);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
+        Gdiplus::SolidBrush parentBg(pal.GpBg);
+        g.FillRectangle(&parentBg, (INT)dis->rcItem.left, (INT)dis->rcItem.top,
+            (INT)(dis->rcItem.right - dis->rcItem.left), (INT)(dis->rcItem.bottom - dis->rcItem.top));
+
+        Gdiplus::RectF br((float)dis->rcItem.left + 0.5f, (float)dis->rcItem.top + 0.5f,
+            (float)(dis->rcItem.right - dis->rcItem.left) - 1.5f,
+            (float)(dis->rcItem.bottom - dis->rcItem.top) - 1.5f);
+
+        bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+        bool isPrimary = (dis->CtlID == IDC_BTN_PLAYLIST);
+        Gdiplus::Color bg = isPrimary
+            ? (pressed ? Gdiplus::Color(255, 0x6A, 0x00, 0x00) : pal.GpAccent)
+            : (pressed ? pal.GpBtnHover : pal.GpBtnBg);
+
+        Gdiplus::GraphicsPath path;
+        AddRoundedRectPath(path, br, 6.0f);
+        Gdiplus::SolidBrush fill(bg);
+        g.FillPath(&fill, &path);
+
+        if (!isPrimary)
+        {
+            Gdiplus::Pen border(pal.GpBorder, 1.0f);
+            g.DrawPath(&border, &path);
+        }
+
+        wchar_t text[64] = {0};
+        GetWindowTextW(dis->hwndItem, text, 64);
+
+        Gdiplus::FontFamily ff(L"Segoe UI");
+        Gdiplus::Font font(&ff, 12.0f, isPrimary ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush txtBr(isPrimary ? Gdiplus::Color(255, 0xFF, 0xFF, 0xFF) : pal.GpText);
+        Gdiplus::StringFormat sf;
+        sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        g.DrawString(text, -1, &font, br, &sf, &txtBr);
+    }
+}
+
+//---------------------------------------------------------------------
 // Creation & Layout
 //---------------------------------------------------------------------
 
@@ -664,79 +1781,93 @@ void TPlayCountDialog::OnCreate()
         if (h) SendMessageW(h, WM_SETFONT, (WPARAM)(bold ? FBoldUIFont : FUIFont), TRUE);
     };
 
-    FStaticTotal = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT,
-        10, 8, rc.right - 20, 22, FHWnd, NULL, g_hInst, NULL);
-    if (FStaticTotal && FStatFont)
-        SendMessageW(FStaticTotal, WM_SETFONT, (WPARAM)FStatFont, TRUE);
-
-    FStaticSub = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT,
-        10, 32, rc.right - 20, 18, FHWnd, NULL, g_hInst, NULL);
-    setUI(FStaticSub);
-
-    for (int i = 0; i < 5; i++)
-    {
-        FTabBtns[i] = CreateWindowW(L"BUTTON", L"",
-            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            10 + i * 94, 56, 90, 26,
-            FHWnd, (HMENU)(INT_PTR)(IDC_TAB_TRACKS + i), g_hInst, NULL);
-    }
-
     FComboPeriod = CreateWindowW(L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-        490, 56, 130, 160, FHWnd, (HMENU)IDC_COMBO_PERIOD, g_hInst, NULL);
+        520, TABS_TOP + 2, 136, 180, FHWnd, (HMENU)IDC_COMBO_PERIOD, g_hInst, NULL);
     setUI(FComboPeriod);
 
     FEditSearch = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-        628, 57, 220, 24, FHWnd, (HMENU)IDC_EDIT_SEARCH, g_hInst, NULL);
+        664, TABS_TOP + 3, 220, 24, FHWnd, (HMENU)IDC_EDIT_SEARCH, g_hInst, NULL);
     setUI(FEditSearch);
 
     FBtnClearSearch = CreateWindowW(L"BUTTON", L"×",
-        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        852, 57, 24, 24, FHWnd, (HMENU)IDC_BTN_CLEAR_SEARCH, g_hInst, NULL);
-    setUI(FBtnClearSearch);
+        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+        888, TABS_TOP + 3, 26, 24, FHWnd, (HMENU)IDC_BTN_CLEAR_SEARCH, g_hInst, NULL);
+
+    // Inline Date Range Pickers for History tab (initially hidden)
+    FLblDateFrom = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_LEFT | SS_CENTERIMAGE,
+        14, TABS_TOP + 36, 48, 24, FHWnd, NULL, g_hInst, NULL);
+    setUI(FLblDateFrom);
+
+    FDateFrom = CreateWindowExW(0, DATETIMEPICK_CLASSW, L"",
+        WS_CHILD | WS_TABSTOP | DTS_SHORTDATEFORMAT,
+        64, TABS_TOP + 36, 112, 24, FHWnd, (HMENU)IDC_DATE_FROM, g_hInst, NULL);
+    setUI(FDateFrom);
+
+    FLblDateTo = CreateWindowW(L"STATIC", L"—", WS_CHILD | SS_CENTER | SS_CENTERIMAGE,
+        180, TABS_TOP + 36, 18, 24, FHWnd, NULL, g_hInst, NULL);
+    setUI(FLblDateTo);
+
+    FDateTo = CreateWindowExW(0, DATETIMEPICK_CLASSW, L"",
+        WS_CHILD | WS_TABSTOP | DTS_SHORTDATEFORMAT,
+        200, TABS_TOP + 36, 112, 24, FHWnd, (HMENU)IDC_DATE_TO, g_hInst, NULL);
+    setUI(FDateTo);
+
+    // Initialize From = 7 days ago, To = today
+    {
+        SYSTEMTIME stTo = {0};
+        GetLocalTime(&stTo);
+        double dNow = 0.0;
+        SystemTimeToVariantTime(&stTo, &dNow);
+        SYSTEMTIME stFrom = {0};
+        VariantTimeToSystemTime(dNow - 7.0, &stFrom);
+        SendMessageW(FDateFrom, DTM_SETSYSTEMTIME, GDT_VALID, (LPARAM)&stFrom);
+        SendMessageW(FDateTo,   DTM_SETSYSTEMTIME, GDT_VALID, (LPARAM)&stTo);
+    }
 
     FListView = CreateWindowW(WC_LISTVIEWW, NULL,
         WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_OWNERDATA | LVS_SHOWSELALWAYS,
-        10, 88, rc.right - 20, rc.bottom - 132,
+        14, 186, rc.right - 28, rc.bottom - 234,
         FHWnd, (HMENU)IDC_LISTVIEW, g_hInst, NULL);
 
     FHeatmapWnd = CreateWindowW(L"PlayCountHeatmapCtrl", NULL,
-        WS_CHILD, // Initially hidden until Activity tab selected
-        10, 88, rc.right - 20, rc.bottom - 132,
+        WS_CHILD,
+        14, 186, rc.right - 28, rc.bottom - 234,
         FHWnd, (HMENU)IDC_HEATMAP, g_hInst, this);
 
     if (FListView)
     {
+        TThemePalette pal = GetThemePalette(GetThemeMode());
         SendMessageW(FListView, WM_SETFONT, (WPARAM)FUIFont, TRUE);
         ListView_SetExtendedListViewStyle(FListView,
             LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP);
-        ListView_SetTextColor(FListView, C_TEXT);
+        ListView_SetTextColor(FListView, pal.Text);
         ListView_SetTextBkColor(FListView, CLR_NONE);
-        ListView_SetBkColor(FListView, C_BG);
+        ListView_SetBkColor(FListView, pal.Bg);
+
+        FRowHeightImgList = ImageList_Create(1, 30, ILC_COLOR32, 1, 1);
+        if (FRowHeightImgList)
+            ListView_SetImageList(FListView, FRowHeightImgList, LVSIL_SMALL);
+
         FHeader = ListView_GetHeader(FListView);
+        SetWindowSubclass(FListView, ListViewSubclassProc, 1, reinterpret_cast<DWORD_PTR>(this));
     }
 
     FBtnPlaylist = CreateWindowW(L"BUTTON", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        10, rc.bottom - 34, 155, 26, FHWnd, (HMENU)IDC_BTN_PLAYLIST, g_hInst, NULL);
-    setUI(FBtnPlaylist);
-
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        14, rc.bottom - 38, 168, 28, FHWnd, (HMENU)IDC_BTN_PLAYLIST, g_hInst, NULL);
     FBtnTools = CreateWindowW(L"BUTTON", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        172, rc.bottom - 34, 130, 26, FHWnd, (HMENU)IDC_BTN_TOOLS, g_hInst, NULL);
-    setUI(FBtnTools);
-
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        190, rc.bottom - 38, 134, 28, FHWnd, (HMENU)IDC_BTN_TOOLS, g_hInst, NULL);
     FBtnRefresh = CreateWindowW(L"BUTTON", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        310, rc.bottom - 34, 90, 26, FHWnd, (HMENU)IDC_BTN_REFRESH, g_hInst, NULL);
-    setUI(FBtnRefresh);
-
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        332, rc.bottom - 38, 96, 28, FHWnd, (HMENU)IDC_BTN_REFRESH, g_hInst, NULL);
     FBtnClose = CreateWindowW(L"BUTTON", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        rc.right - 100, rc.bottom - 34, 90, 26, FHWnd, (HMENU)IDC_BTN_CLOSE, g_hInst, NULL);
-    setUI(FBtnClose);
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+        rc.right - 108, rc.bottom - 38, 94, 28, FHWnd, (HMENU)IDC_BTN_CLOSE, g_hInst, NULL);
 
+    FHeatmapRenderer.SetDarkTheme(GetThemeMode() == THEME_DARK);
     ApplyLocalization();
     SetupColumnsForTab();
     PopulateData();
@@ -751,49 +1882,104 @@ void TPlayCountDialog::OnSize()
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
 
-    if (FStaticTotal) MoveWindow(FStaticTotal, 10, 8, w - 20, 22, TRUE);
-    if (FStaticSub)   MoveWindow(FStaticSub, 10, 32, w - 20, 18, TRUE);
+    // Titlebar buttons (right-aligned)
+    int btnW = 40;
+    FRcCloseBtn = { w - btnW, 0, w, TITLEBAR_H - 1 };
+    FRcMaxBtn   = { w - btnW * 2, 0, w - btnW, TITLEBAR_H - 1 };
+    FRcMinBtn   = { w - btnW * 3, 0, w - btnW * 2, TITLEBAR_H - 1 };
+    FRcThemeBtn = { w - btnW * 4, 0, w - btnW * 3, TITLEBAR_H - 1 };
 
-    int x = 10;
+    // 5 Pill tab rects
+    int tx = 14;
+    const int tabWidths[5] = { 82, 108, 92, 86, 98 };
     for (int i = 0; i < 5; i++)
     {
-        if (FTabBtns[i]) MoveWindow(FTabBtns[i], x, 56, 90, 26, TRUE);
-        x += 94;
+        FRcTabs[i] = { tx, TABS_TOP, tx + tabWidths[i], TABS_TOP + TABS_H };
+        tx += tabWidths[i] + 6;
+    }
+    if (!FTabAnimInit || !IsWindowVisible(FHWnd))
+    {
+        FTabAnimX = (float)FRcTabs[(int)FActiveTab].left;
+        FTabAnimW = (float)(FRcTabs[(int)FActiveTab].right - FRcTabs[(int)FActiveTab].left);
+        FTabAnimInit = true;
     }
 
-    int rightEdge = w - 10;
-    int clearW = 24;
-    int periodW = 124;
-    int searchX = x + 6;
+    int rightEdge = w - 14;
+    int clearW = 26;
+    int periodW = 136;
+    int searchX = tx + 8;
     int searchW = rightEdge - clearW - 4 - periodW - 8 - searchX;
-    if (searchW < 90) searchW = 90;
+    if (searchW < 100) searchW = 100;
 
     int pX = rightEdge - clearW - 4 - searchW - 8 - periodW;
-    if (pX < x + 6)
+    if (pX < tx + 8)
     {
-        pX = x + 6;
+        pX = tx + 8;
         searchW = rightEdge - clearW - 4 - (pX + periodW + 8);
         if (searchW < 80) searchW = 80;
     }
-    if (FComboPeriod)    MoveWindow(FComboPeriod, pX, 56, periodW, 160, TRUE);
-    if (FEditSearch)     MoveWindow(FEditSearch, pX + periodW + 8, 57, searchW, 24, TRUE);
-    if (FBtnClearSearch) MoveWindow(FBtnClearSearch, rightEdge - clearW, 57, clearW, 24, TRUE);
 
-    if (FListView)   MoveWindow(FListView, 10, 88, w - 20, h - 132, TRUE);
-    if (FHeatmapWnd) MoveWindow(FHeatmapWnd, 10, 88, w - 20, h - 132, TRUE);
+    if (FComboPeriod)    MoveWindow(FComboPeriod, pX, TABS_TOP + 3, periodW, 180, TRUE);
+    if (FEditSearch)     MoveWindow(FEditSearch, pX + periodW + 8, TABS_TOP + 4, searchW, 24, TRUE);
+    if (FBtnClearSearch) MoveWindow(FBtnClearSearch, rightEdge - clearW, TABS_TOP + 4, clearW, 24, TRUE);
 
-    int btnY = h - 34;
-    if (FBtnPlaylist) MoveWindow(FBtnPlaylist, 10, btnY, 155, 26, TRUE);
-    if (FBtnTools)    MoveWindow(FBtnTools, 172, btnY, 130, 26, TRUE);
-    if (FBtnRefresh)  MoveWindow(FBtnRefresh, 310, btnY, 95, 26, TRUE);
-    if (FBtnClose)    MoveWindow(FBtnClose, w - 100, btnY, 90, 26, TRUE);
+    bool showDateFilter = (FActiveTab == TAB_HISTORY);
+    int contentTop = TABS_TOP + TABS_H + (showDateFilter ? 40 : 12);
+
+    if (FLblDateFrom)
+    {
+        ShowWindow(FLblDateFrom, showDateFilter ? SW_SHOW : SW_HIDE);
+        MoveWindow(FLblDateFrom, 14, TABS_TOP + TABS_H + 8, 76, 24, TRUE);
+    }
+    if (FDateFrom)
+    {
+        ShowWindow(FDateFrom, showDateFilter ? SW_SHOW : SW_HIDE);
+        MoveWindow(FDateFrom, 94, TABS_TOP + TABS_H + 8, 114, 24, TRUE);
+    }
+    if (FLblDateTo)
+    {
+        ShowWindow(FLblDateTo, showDateFilter ? SW_SHOW : SW_HIDE);
+        MoveWindow(FLblDateTo, 212, TABS_TOP + TABS_H + 8, 18, 24, TRUE);
+    }
+    if (FDateTo)
+    {
+        ShowWindow(FDateTo, showDateFilter ? SW_SHOW : SW_HIDE);
+        MoveWindow(FDateTo, 234, TABS_TOP + TABS_H + 8, 114, 24, TRUE);
+    }
+
+    int contentH = h - contentTop - 48;
+    if (contentH < 100) contentH = 100;
+    if (FListView)   MoveWindow(FListView, 14, contentTop, w - 28, contentH, TRUE);
+    if (FHeatmapWnd) MoveWindow(FHeatmapWnd, 14, contentTop, w - 28, contentH, TRUE);
+
+    int btnY = h - 38;
+    if (FBtnPlaylist) MoveWindow(FBtnPlaylist, 14, btnY, 168, 28, TRUE);
+    if (FBtnTools)    MoveWindow(FBtnTools, 190, btnY, 134, 28, TRUE);
+    if (FBtnRefresh)  MoveWindow(FBtnRefresh, 332, btnY, 96, 28, TRUE);
+    if (FBtnClose)    MoveWindow(FBtnClose, w - 108, btnY, 94, 28, TRUE);
+
+    InvalidateRect(FHWnd, NULL, FALSE);
 }
 
 void TPlayCountDialog::OnDestroy()
 {
     if (FHWnd)
+    {
         KillTimer(FHWnd, IDT_SEARCH_DEBOUNCE);
+        KillTimer(FHWnd, IDT_TAB_ANIM);
+    }
+    if (FListView)
+        RemoveWindowSubclass(FListView, ListViewSubclassProc, 1);
+
+    FreeMainBuffer();
     FreeHeatmapBuffer();
+
+    if (FRowHeightImgList)
+    {
+        ImageList_Destroy(FRowHeightImgList);
+        FRowHeightImgList = NULL;
+    }
+
     if (FGdiplusInitialized)
     {
         Gdiplus::GdiplusShutdown(FGdiplusToken);
@@ -812,17 +1998,24 @@ void TPlayCountDialog::OnDestroy()
     FListView = NULL;
     FHeatmapWnd = NULL;
     FHeader = NULL;
-    FStaticTotal = NULL;
-    FStaticSub = NULL;
-    for (int i = 0; i < 5; i++) FTabBtns[i] = NULL;
     FComboPeriod = NULL;
     FEditSearch = NULL;
     FBtnClearSearch = NULL;
+    FLblDateFrom = NULL;
+    FDateFrom = NULL;
+    FLblDateTo = NULL;
+    FDateTo = NULL;
     FBtnPlaylist = NULL;
     FBtnTools = NULL;
     FBtnRefresh = NULL;
     FBtnClose = NULL;
     FMouseTracking = false;
+    FMainMouseTracking = false;
+    FHoveredTitleBtn = -1;
+    FPressedTitleBtn = -1;
+    FHoveredTab = -1;
+    FTabAnimInit = false;
+    FHoverRow = -1;
 
     FAllTracks.clear();
     FAllArtists.clear();
@@ -832,44 +2025,12 @@ void TPlayCountDialog::OnDestroy()
     FViewIndices.clear();
 }
 
-void TPlayCountDialog::OnDrawTabButton(LPDRAWITEMSTRUCT dis)
-{
-    int idx = dis->CtlID - IDC_TAB_TRACKS;
-    bool active = (idx == (int)FActiveTab);
-
-    HBRUSH br = CreateSolidBrush(active ? C_ACCENT : C_CTRL_BG);
-    FillRect(dis->hDC, &dis->rcItem, br);
-    DeleteObject(br);
-
-    HPEN pen = CreatePen(PS_SOLID, 1, active ? C_ACCENT : C_BORDER);
-    HPEN oldPen = (HPEN)SelectObject(dis->hDC, pen);
-    HBRUSH oldBr = (HBRUSH)SelectObject(dis->hDC, GetStockObject(NULL_BRUSH));
-    Rectangle(dis->hDC, dis->rcItem.left, dis->rcItem.top, dis->rcItem.right, dis->rcItem.bottom);
-    SelectObject(dis->hDC, oldBr);
-    SelectObject(dis->hDC, oldPen);
-    DeleteObject(pen);
-
-    wchar_t text[64] = {0};
-    GetWindowTextW(dis->hwndItem, text, 64);
-    SetBkMode(dis->hDC, TRANSPARENT);
-    SetTextColor(dis->hDC, active ? RGB(0xFF, 0xFF, 0xFF) : C_TEXT);
-    HFONT oldF = (HFONT)SelectObject(dis->hDC, active ? FBoldUIFont : FUIFont);
-    DrawTextW(dis->hDC, text, -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(dis->hDC, oldF);
-}
-
 void TPlayCountDialog::ApplyLocalization()
 {
     if (!FHWnd || !FPlugin) return;
     bool ru = FPlugin->IsRussian();
 
     SetWindowTextW(FHWnd, ru ? L"PlayCount Tracker — Статистика прослушиваний" : L"PlayCount Tracker — Listening Statistics");
-
-    SetWindowTextW(FTabBtns[0], ru ? L"Треки" : L"Tracks");
-    SetWindowTextW(FTabBtns[1], ru ? L"Исполнители" : L"Artists");
-    SetWindowTextW(FTabBtns[2], ru ? L"Альбомы" : L"Albums");
-    SetWindowTextW(FTabBtns[3], ru ? L"История" : L"History");
-    SetWindowTextW(FTabBtns[4], ru ? L"Активность" : L"Activity");
 
     FHeatmapRenderer.SetRussian(ru);
     FHeatmapNeedsRedraw = true;
@@ -883,10 +2044,17 @@ void TPlayCountDialog::ApplyLocalization()
     SendMessageW(FComboPeriod, CB_ADDSTRING, 0, (LPARAM)(ru ? L"За 7 дней" : L"Last 7 Days"));
     SendMessageW(FComboPeriod, CB_ADDSTRING, 0, (LPARAM)(ru ? L"За 30 дней" : L"Last 30 Days"));
     SendMessageW(FComboPeriod, CB_ADDSTRING, 0, (LPARAM)(ru ? L"За год" : L"Last Year"));
+    if (FActiveTab == TAB_HISTORY)
+        SendMessageW(FComboPeriod, CB_ADDSTRING, 0, (LPARAM)(ru ? L"Диапазон дат" : L"Custom Range"));
+    else if (curP == 5)
+        curP = 0;
+    FPeriodIndex = curP;
     SendMessageW(FComboPeriod, CB_SETCURSEL, curP, 0);
 
     SendMessageW(FEditSearch, EM_SETCUEBANNER, FALSE,
         (LPARAM)(ru ? L"Поиск: исполнитель, трек, альбом..." : L"Search artist, title, album..."));
+
+    if (FLblDateFrom) SetWindowTextW(FLblDateFrom, ru ? L"Диапазон:" : L"Date range:");
 
     SetWindowTextW(FBtnPlaylist, ru ? L"Плейлист Топ-50" : L"Create Top-50 Playlist");
     SetWindowTextW(FBtnTools,    ru ? L"Инструменты ▾" : L"Tools ▾");
@@ -895,8 +2063,7 @@ void TPlayCountDialog::ApplyLocalization()
 
     SetupColumnsForTab();
     UpdateSummaryLabels();
-    for (int i = 0; i < 5; i++)
-        if (FTabBtns[i]) InvalidateRect(FTabBtns[i], NULL, FALSE);
+    InvalidateRect(FHWnd, NULL, FALSE);
 }
 
 //---------------------------------------------------------------------
@@ -919,9 +2086,28 @@ void TPlayCountDialog::SwitchTab(TStatsTab Tab, bool ClearHeatmapSlot)
             PopulateData();
         return;
     }
+
+    TStatsTab prevTab = FActiveTab;
     FActiveTab = Tab;
-    for (int i = 0; i < 5; i++)
-        if (FTabBtns[i]) InvalidateRect(FTabBtns[i], NULL, FALSE);
+
+    // Update period dropdown for History custom range option
+    if ((prevTab == TAB_HISTORY) != (Tab == TAB_HISTORY))
+    {
+        bool ru = FPlugin && FPlugin->IsRussian();
+        int curP = FPeriodIndex;
+        SendMessageW(FComboPeriod, CB_RESETCONTENT, 0, 0);
+        SendMessageW(FComboPeriod, CB_ADDSTRING, 0, (LPARAM)(ru ? L"За всё время" : L"All Time"));
+        SendMessageW(FComboPeriod, CB_ADDSTRING, 0, (LPARAM)(ru ? L"Сегодня" : L"Today"));
+        SendMessageW(FComboPeriod, CB_ADDSTRING, 0, (LPARAM)(ru ? L"За 7 дней" : L"Last 7 Days"));
+        SendMessageW(FComboPeriod, CB_ADDSTRING, 0, (LPARAM)(ru ? L"За 30 дней" : L"Last 30 Days"));
+        SendMessageW(FComboPeriod, CB_ADDSTRING, 0, (LPARAM)(ru ? L"За год" : L"Last Year"));
+        if (Tab == TAB_HISTORY)
+            SendMessageW(FComboPeriod, CB_ADDSTRING, 0, (LPARAM)(ru ? L"Диапазон дат" : L"Custom Range"));
+        else if (curP == 5)
+            curP = 0;
+        FPeriodIndex = curP;
+        SendMessageW(FComboPeriod, CB_SETCURSEL, curP, 0);
+    }
 
     if (FListView)   ShowWindow(FListView, (FActiveTab == TAB_HEATMAP) ? SW_HIDE : SW_SHOW);
     if (FHeatmapWnd) ShowWindow(FHeatmapWnd, (FActiveTab == TAB_HEATMAP) ? SW_SHOW : SW_HIDE);
@@ -931,8 +2117,11 @@ void TPlayCountDialog::SwitchTab(TStatsTab Tab, bool ClearHeatmapSlot)
     else if (FActiveTab == TAB_ALBUMS)  { FSortColumn = 3; FSortAscending = false; }
     else if (FActiveTab == TAB_HISTORY) { FSortColumn = 1; FSortAscending = false; }
 
+    FHoverRow = -1;
+    OnSize();
     SetupColumnsForTab();
     PopulateData();
+    SetTimer(FHWnd, IDT_TAB_ANIM, 16, NULL);
 }
 
 void TPlayCountDialog::SetupColumnsForTab()
@@ -953,41 +2142,42 @@ void TPlayCountDialog::SetupColumnsForTab()
 
     if (FActiveTab == TAB_TRACKS)
     {
-        addCol(0, L"#", 44, LVCFMT_LEFT);
-        addCol(1, ru ? L"Исполнитель — Название" : L"Artist - Title", 290, LVCFMT_LEFT);
-        addCol(2, ru ? L"Альбом" : L"Album", 160, LVCFMT_LEFT);
-        addCol(3, ru ? L"Просл." : L"Plays", 66, LVCFMT_RIGHT);
-        addCol(4, ru ? L"Проп." : L"Skips", 58, LVCFMT_RIGHT);
-        addCol(5, ru ? L"Время" : L"Listen Time", 90, LVCFMT_RIGHT);
-        addCol(6, ru ? L"Длит." : L"Length", 60, LVCFMT_RIGHT);
-        addCol(7, ru ? L"Последний раз" : L"Last Played", 125, LVCFMT_LEFT);
+        addCol(0, L"#", 84, LVCFMT_LEFT);
+        addCol(1, ru ? L"Исполнитель — Название" : L"Artist - Title", 250, LVCFMT_LEFT);
+        addCol(2, ru ? L"Альбом" : L"Album", 145, LVCFMT_LEFT);
+        addCol(3, ru ? L"Просл." : L"Plays", 60, LVCFMT_RIGHT);
+        addCol(4, ru ? L"% прослушано" : L"Listened %", 112, LVCFMT_LEFT);
+        addCol(5, ru ? L"Проп." : L"Skips", 54, LVCFMT_RIGHT);
+        addCol(6, ru ? L"Время" : L"Listen Time", 84, LVCFMT_RIGHT);
+        addCol(7, ru ? L"Длит." : L"Length", 58, LVCFMT_RIGHT);
+        addCol(8, ru ? L"Последний раз" : L"Last Played", 96, LVCFMT_LEFT);
     }
     else if (FActiveTab == TAB_ARTISTS)
     {
-        addCol(0, L"#", 44, LVCFMT_LEFT);
-        addCol(1, ru ? L"Исполнитель" : L"Artist", 310, LVCFMT_LEFT);
-        addCol(2, ru ? L"Треков" : L"Tracks", 75, LVCFMT_RIGHT);
-        addCol(3, ru ? L"Просл." : L"Plays", 85, LVCFMT_RIGHT);
-        addCol(4, ru ? L"Общее время" : L"Total Time", 110, LVCFMT_RIGHT);
-        addCol(5, ru ? L"Ср./трек" : L"Avg/Track", 80, LVCFMT_RIGHT);
-        addCol(6, ru ? L"Последний раз" : L"Last Played", 140, LVCFMT_LEFT);
+        addCol(0, L"#", 48, LVCFMT_LEFT);
+        addCol(1, ru ? L"Исполнитель" : L"Artist", 320, LVCFMT_LEFT);
+        addCol(2, ru ? L"Треков" : L"Tracks", 80, LVCFMT_RIGHT);
+        addCol(3, ru ? L"Просл." : L"Plays", 90, LVCFMT_RIGHT);
+        addCol(4, ru ? L"Общее время" : L"Total Time", 120, LVCFMT_RIGHT);
+        addCol(5, ru ? L"Ср./трек" : L"Avg/Track", 85, LVCFMT_RIGHT);
+        addCol(6, ru ? L"Последний раз" : L"Last Played", 130, LVCFMT_LEFT);
     }
     else if (FActiveTab == TAB_ALBUMS)
     {
-        addCol(0, L"#", 44, LVCFMT_LEFT);
-        addCol(1, ru ? L"Исполнитель — Альбом" : L"Artist - Album", 380, LVCFMT_LEFT);
-        addCol(2, ru ? L"Треков" : L"Tracks", 75, LVCFMT_RIGHT);
-        addCol(3, ru ? L"Просл." : L"Plays", 85, LVCFMT_RIGHT);
-        addCol(4, ru ? L"Общее время" : L"Total Time", 110, LVCFMT_RIGHT);
-        addCol(5, ru ? L"Последний раз" : L"Last Played", 140, LVCFMT_LEFT);
+        addCol(0, L"#", 48, LVCFMT_LEFT);
+        addCol(1, ru ? L"Исполнитель — Альбом" : L"Artist - Album", 400, LVCFMT_LEFT);
+        addCol(2, ru ? L"Треков" : L"Tracks", 80, LVCFMT_RIGHT);
+        addCol(3, ru ? L"Просл." : L"Plays", 90, LVCFMT_RIGHT);
+        addCol(4, ru ? L"Общее время" : L"Total Time", 120, LVCFMT_RIGHT);
+        addCol(5, ru ? L"Последний раз" : L"Last Played", 130, LVCFMT_LEFT);
     }
     else // TAB_HISTORY
     {
-        addCol(0, L"#", 44, LVCFMT_LEFT);
-        addCol(1, ru ? L"Дата и время" : L"Date / Time", 130, LVCFMT_LEFT);
-        addCol(2, ru ? L"Событие" : L"Event", 90, LVCFMT_LEFT);
-        addCol(3, ru ? L"Трек" : L"Track", 320, LVCFMT_LEFT);
-        addCol(4, ru ? L"Слушали" : L"Listened", 85, LVCFMT_RIGHT);
+        addCol(0, L"#", 84, LVCFMT_LEFT);
+        addCol(1, ru ? L"Дата и время" : L"Date / Time", 132, LVCFMT_LEFT);
+        addCol(2, ru ? L"Событие" : L"Event", 96, LVCFMT_LEFT);
+        addCol(3, ru ? L"Трек" : L"Track", 310, LVCFMT_LEFT);
+        addCol(4, ru ? L"Слушали" : L"Listened", 84, LVCFMT_RIGHT);
         addCol(5, ru ? L"Путь" : L"Path", 200, LVCFMT_LEFT);
     }
 }
@@ -1065,19 +2255,46 @@ void TPlayCountDialog::PopulateData()
 
         std::vector<TPlayHistoryEvent> hist;
         DB->CopyHistory(hist);
-        double cutoff = 0.0;
-        if (days > 0)
+
+        if (FPeriodIndex == 5 && FDateFrom && FDateTo)
         {
-            SYSTEMTIME st;
-            GetLocalTime(&st);
-            if (days == 1) { st.wHour = 0; st.wMinute = 0; st.wSecond = 0; st.wMilliseconds = 0; }
-            SystemTimeToVariantTime(&st, &cutoff);
-            if (days > 1) cutoff -= (double)days;
+            SYSTEMTIME stFrom = {0}, stTo = {0};
+            double fromDate = 0.0, toDate = 0.0;
+            if (SendMessageW(FDateFrom, DTM_GETSYSTEMTIME, 0, (LPARAM)&stFrom) == GDT_VALID &&
+                SendMessageW(FDateTo, DTM_GETSYSTEMTIME, 0, (LPARAM)&stTo) == GDT_VALID)
+            {
+                stFrom.wHour = 0; stFrom.wMinute = 0; stFrom.wSecond = 0; stFrom.wMilliseconds = 0;
+                stTo.wHour = 23; stTo.wMinute = 59; stTo.wSecond = 59; stTo.wMilliseconds = 999;
+                SystemTimeToVariantTime(&stFrom, &fromDate);
+                SystemTimeToVariantTime(&stTo, &toDate);
+                if (fromDate > toDate) std::swap(fromDate, toDate);
+                for (size_t i = 0; i < hist.size(); i++)
+                {
+                    if (hist[i].Timestamp >= fromDate && hist[i].Timestamp <= toDate + (1.0 / 86400.0))
+                        FAllHistory.push_back(hist[i]);
+                }
+            }
+            else
+            {
+                FAllHistory = hist;
+            }
         }
-        for (size_t i = 0; i < hist.size(); i++)
+        else
         {
-            if (days == 0 || hist[i].Timestamp >= cutoff)
-                FAllHistory.push_back(hist[i]);
+            double cutoff = 0.0;
+            if (days > 0)
+            {
+                SYSTEMTIME st;
+                GetLocalTime(&st);
+                if (days == 1) { st.wHour = 0; st.wMinute = 0; st.wSecond = 0; st.wMilliseconds = 0; }
+                SystemTimeToVariantTime(&st, &cutoff);
+                if (days > 1) cutoff -= (double)days;
+            }
+            for (size_t i = 0; i < hist.size(); i++)
+            {
+                if (days == 0 || hist[i].Timestamp >= cutoff)
+                    FAllHistory.push_back(hist[i]);
+            }
         }
     }
     else // TAB_HEATMAP
@@ -1132,10 +2349,17 @@ void TPlayCountDialog::ApplyFilterAndSort()
             case 1: cmp = _wcsicmp(FormatTrackDisplay(ea).c_str(), FormatTrackDisplay(eb).c_str()); break;
             case 2: cmp = _wcsicmp(ea.Album.c_str(), eb.Album.c_str()); break;
             case 3: cmp = ea.Count - eb.Count; break;
-            case 4: cmp = ea.SkipCount - eb.SkipCount; break;
-            case 5: cmp = (ea.TotalPlayTime < eb.TotalPlayTime) ? -1 : (ea.TotalPlayTime > eb.TotalPlayTime ? 1 : 0); break;
-            case 6: cmp = (ea.Duration < eb.Duration) ? -1 : (ea.Duration > eb.Duration ? 1 : 0); break;
-            case 7: cmp = (ea.LastPlayDate < eb.LastPlayDate) ? -1 : (ea.LastPlayDate > eb.LastPlayDate ? 1 : 0); break;
+            case 4:
+            {
+                double pa = TPlayCountDatabase::ComputeListenPercent(ea);
+                double pb = TPlayCountDatabase::ComputeListenPercent(eb);
+                cmp = (pa < pb) ? -1 : (pa > pb ? 1 : 0);
+                break;
+            }
+            case 5: cmp = ea.SkipCount - eb.SkipCount; break;
+            case 6: cmp = (ea.TotalPlayTime < eb.TotalPlayTime) ? -1 : (ea.TotalPlayTime > eb.TotalPlayTime ? 1 : 0); break;
+            case 7: cmp = (ea.Duration < eb.Duration) ? -1 : (ea.Duration > eb.Duration ? 1 : 0); break;
+            case 8: cmp = (ea.LastPlayDate < eb.LastPlayDate) ? -1 : (ea.LastPlayDate > eb.LastPlayDate ? 1 : 0); break;
             }
             if (!FSortAscending) cmp = -cmp;
             if (cmp == 0) cmp = a - b;
@@ -1250,6 +2474,7 @@ void TPlayCountDialog::ApplyFilterAndSort()
         });
     }
 
+    FHoverRow = -1;
     ListView_DeleteAllItems(FListView);
     ListView_SetItemCount(FListView, (int)FViewIndices.size());
     UpdateSortArrow();
@@ -1275,73 +2500,52 @@ void TPlayCountDialog::UpdateSortArrow()
 void TPlayCountDialog::UpdateSummaryLabels()
 {
     if (!FPlugin || !FPlugin->GetDB()) return;
-    TSummaryStats st;
-    FPlugin->GetDB()->GetSummaryStats(st);
-    bool ru = FPlugin->IsRussian();
-
-    wchar_t totalTimeBuf[64], todayTimeBuf[64];
-    FormatDurationHMS(totalTimeBuf, 64, st.TotalPlayTime);
-    FormatDurationHMS(todayTimeBuf, 64, st.TimeToday);
-
-    wchar_t line1[256];
-    if (ru)
-        swprintf(line1, 256, L"Всего прослушано: %s   |   Сегодня: %s (%d)", totalTimeBuf, todayTimeBuf, st.PlaysToday);
-    else
-        swprintf(line1, 256, L"Total Listening Time: %s   |   Today: %s (%d)", totalTimeBuf, todayTimeBuf, st.PlaysToday);
-    SetWindowTextW(FStaticTotal, line1);
-
-    int shownCount = (int)FViewIndices.size();
-    if (FActiveTab == TAB_HEATMAP)
-        shownCount = FHeatmapData.TotalPlays;
-
-    wchar_t line2[320];
-    if (ru)
+    FPlugin->GetDB()->GetSummaryStats(FSummaryStats);
+    if (FHWnd)
     {
-        swprintf(line2, 320, L"Треков: %d   |   Прослушиваний: %d   |   Пропусков: %d   |   7 дн: %d   |   30 дн: %d   |   Показано: %d",
-            st.ActiveTrackCount, st.TotalPlays, st.TotalSkips, st.Plays7Days, st.Plays30Days, shownCount);
-        if (FActiveTab == TAB_TRACKS && FHeatmapDateYear > 0)
-        {
-            wchar_t slotBuf[96];
-            swprintf(slotBuf, 96, L"   |   Дата: %02d.%02d.%04d (× сброс)", FHeatmapDateDay, FHeatmapDateMonth, FHeatmapDateYear);
-            wcsncat(line2, slotBuf, 320 - wcslen(line2) - 1);
-        }
+        RECT dashRc = { 0, CARDS_TOP, 4096, CARDS_TOP + CARDS_H + 8 };
+        InvalidateRect(FHWnd, &dashRc, FALSE);
     }
-    else
-    {
-        swprintf(line2, 320, L"Tracks: %d   |   Plays: %d   |   Skips: %d   |   7d: %d   |   30d: %d   |   Shown: %d",
-            st.ActiveTrackCount, st.TotalPlays, st.TotalSkips, st.Plays7Days, st.Plays30Days, shownCount);
-        if (FActiveTab == TAB_TRACKS && FHeatmapDateYear > 0)
-        {
-            wchar_t slotBuf[96];
-            swprintf(slotBuf, 96, L"   |   Date: %04d-%02d-%02d (× clear)", FHeatmapDateYear, FHeatmapDateMonth, FHeatmapDateDay);
-            wcsncat(line2, slotBuf, 320 - wcslen(line2) - 1);
-        }
-    }
-    SetWindowTextW(FStaticSub, line2);
 }
 
 //---------------------------------------------------------------------
 // Commands & Interactions
 //---------------------------------------------------------------------
 
-std::wstring TPlayCountDialog::GetSelectedTrackURI() const
+bool TPlayCountDialog::GetSelectedTrackInfo(TPlayEntry& OutEntry) const
 {
-    if (!FListView) return L"";
+    if (!FListView) return false;
     int sel = ListView_GetNextItem(FListView, -1, LVNI_SELECTED);
-    if (sel < 0 || sel >= (int)FViewIndices.size()) return L"";
+    if (sel < 0 || sel >= (int)FViewIndices.size()) return false;
     int idx = FViewIndices[sel];
 
     if (FActiveTab == TAB_TRACKS && idx >= 0 && idx < (int)FAllTracks.size())
-        return FAllTracks[idx].DisplayURI.empty() ? FAllTracks[idx].URI : FAllTracks[idx].DisplayURI;
-
+    {
+        OutEntry = FAllTracks[idx];
+        return true;
+    }
     if (FActiveTab == TAB_HISTORY && idx >= 0 && idx < (int)FAllHistory.size())
     {
         auto it = FTrackLookup.find(FAllHistory[idx].URI);
         if (it != FTrackLookup.end() && it->second < FAllTracks.size())
-            return FAllTracks[it->second].DisplayURI.empty() ? FAllTracks[it->second].URI : FAllTracks[it->second].DisplayURI;
-        return FAllHistory[idx].URI;
+        {
+            OutEntry = FAllTracks[it->second];
+            return true;
+        }
+        OutEntry = TPlayEntry();
+        OutEntry.URI = FAllHistory[idx].URI;
+        OutEntry.DisplayURI = FAllHistory[idx].URI;
+        OutEntry.Title = TPlayCountDatabase::ExtractFileName(FAllHistory[idx].URI);
+        return true;
     }
-    return L"";
+    return false;
+}
+
+std::wstring TPlayCountDialog::GetSelectedTrackURI() const
+{
+    TPlayEntry e;
+    if (!GetSelectedTrackInfo(e)) return L"";
+    return e.DisplayURI.empty() ? e.URI : e.DisplayURI;
 }
 
 void TPlayCountDialog::OnListDoubleClick()
@@ -1386,6 +2590,8 @@ void TPlayCountDialog::OnListRightClick(POINT screenPt)
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_ADD_PLAYLIST, ru ? L"Добавить в активный плейлист" : L"Add to Active Playlist");
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_FOLDER,  ru ? L"Открыть папку с файлом" : L"Open File Location");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hMenu, MF_STRING, IDM_CTX_LIERTAGS,     ru ? L"Отправить в LierTags" : L"Send to LierTags");
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_EDIT_COUNT,   ru ? L"Изменить счётчик..." : L"Edit Play Count...");
         AppendMenuW(hMenu, MF_STRING, IDM_CTX_DELETE_ENTRY, ru ? L"Удалить из статистики" : L"Remove from Statistics");
     }
@@ -1416,6 +2622,40 @@ void TPlayCountDialog::OnListRightClick(POINT screenPt)
         {
             std::wstring param = L"/select,\"" + file + L"\"";
             ShellExecuteW(FHWnd, L"open", L"explorer.exe", param.c_str(), NULL, SW_SHOWNORMAL);
+        }
+    }
+    else if (cmd == IDM_CTX_LIERTAGS)
+    {
+        TPlayEntry track;
+        if (GetSelectedTrackInfo(track))
+        {
+            std::wstring rawPath = track.DisplayURI.empty() ? track.URI : track.DisplayURI;
+            std::wstring container = TPlayCountDatabase::ExtractContainerPath(rawPath);
+            if (!container.empty()) rawPath = container;
+
+            HCURSOR oldCur = SetCursor(LoadCursor(NULL, IDC_WAIT));
+            TLierTagsResponse res = SendTrackToLierTags(track.Title, track.Artist, track.Album, rawPath);
+            SetCursor(oldCur);
+
+            if (res.Status == LIERTAGS_OK)
+            {
+                MessageBoxW(FHWnd,
+                    ru ? L"Трек успешно отправлен в LierTags." : L"Track sent to LierTags successfully.",
+                    L"PlayCount Tracker", MB_OK | MB_ICONINFORMATION);
+            }
+            else if (res.Status == LIERTAGS_NOT_RUNNING)
+            {
+                MessageBoxW(FHWnd,
+                    ru ? L"Запустите LierTags для редактирования тегов" : L"Launch LierTags to edit tags",
+                    L"PlayCount Tracker", MB_OK | MB_ICONWARNING);
+            }
+            else
+            {
+                wchar_t msg[160];
+                if (ru) swprintf(msg, 160, L"LierTags вернул ошибку HTTP %lu.", res.HttpCode);
+                else    swprintf(msg, 160, L"LierTags returned HTTP error %lu.", res.HttpCode);
+                MessageBoxW(FHWnd, msg, L"PlayCount Tracker", MB_OK | MB_ICONERROR);
+            }
         }
     }
     else if (cmd == IDM_CTX_EDIT_COUNT)
@@ -1496,11 +2736,7 @@ void TPlayCountDialog::OnListRightClick(POINT screenPt)
 void TPlayCountDialog::OnCommand(int id, int code, HWND hwndCtrl)
 {
     (void)hwndCtrl;
-    if (id >= IDC_TAB_TRACKS && id <= IDC_TAB_HEATMAP && code == BN_CLICKED)
-    {
-        SwitchTab((TStatsTab)(id - IDC_TAB_TRACKS), true);
-    }
-    else if (id == IDC_COMBO_PERIOD && code == CBN_SELCHANGE)
+    if (id == IDC_COMBO_PERIOD && code == CBN_SELCHANGE)
     {
         int sel = (int)SendMessageW(FComboPeriod, CB_GETCURSEL, 0, 0);
         if (sel >= 0 && sel != FPeriodIndex)
@@ -1544,6 +2780,14 @@ void TPlayCountDialog::OnCommand(int id, int code, HWND hwndCtrl)
     }
 }
 
+void TPlayCountDialog::OnToggleTheme()
+{
+    if (!FPlugin) return;
+    TPluginSettings s = FPlugin->GetSettings();
+    s.ThemeMode = (s.ThemeMode == THEME_DARK) ? THEME_LIGHT : THEME_DARK;
+    FPlugin->UpdateSettings(s);
+}
+
 void TPlayCountDialog::OnCreateTopPlaylist()
 {
     if (!FPlugin || !FPlugin->GetDB()) return;
@@ -1583,22 +2827,62 @@ void TPlayCountDialog::OnCreateTopPlaylist()
     MessageBoxW(FHWnd, msg, L"PlayCount Tracker", MB_OK | MB_ICONINFORMATION);
 }
 
+void TPlayCountDialog::OnCreateSmartPlaylist()
+{
+    if (!FPlugin || !FPlugin->GetDB()) return;
+    bool ru = FPlugin->IsRussian();
+
+    TSmartPlaylistMode mode = SMART_TOP_MONTH;
+    if (!PromptSmartPlaylist(mode))
+        return;
+
+    std::vector<std::wstring> uris;
+    FPlugin->GetDB()->GetSmartPlaylistURIs(mode, uris, 100);
+
+    if (uris.empty())
+    {
+        MessageBoxW(FHWnd,
+            ru ? L"Не найдено треков, подходящих под выбранный критерий." : L"No playable tracks matched the selected smart playlist rule.",
+            L"PlayCount Tracker", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+
+    const wchar_t* name = NULL;
+    if (mode == SMART_FORGOTTEN_HITS)
+        name = ru ? L"Забытые хиты" : L"Forgotten Hits";
+    else if (mode == SMART_TOP_MONTH)
+        name = ru ? L"Топ за месяц" : L"Top of the Month";
+    else
+        name = ru ? L"Новинки" : L"New Additions";
+
+    int added = FPlugin->CreateTopPlaylist(name, uris);
+    wchar_t msg[160];
+    if (ru)
+        swprintf(msg, 160, L"Создан умный плейлист \"%s\" (%d треков).", name, added);
+    else
+        swprintf(msg, 160, L"Created smart playlist \"%s\" (%d tracks).", name, added);
+    MessageBoxW(FHWnd, msg, L"PlayCount Tracker", MB_OK | MB_ICONINFORMATION);
+}
+
 void TPlayCountDialog::OnToolsMenu()
 {
     bool ru = FPlugin && FPlugin->IsRussian();
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return;
 
-    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_EXPORT_CSV,    ru ? L"Экспорт в CSV (Excel)..." : L"Export to CSV...");
-    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_EXPORT_JSON,   ru ? L"Экспорт в JSON..." : L"Export to JSON...");
+    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_SMART_PLAYLIST, ru ? L"Создать умный плейлист..." : L"Create Smart Playlist...");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_SYNC_ML,       ru ? L"Синхронизация с фонотекой AIMP..." : L"Sync with AIMP Music Library...");
-    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_RELINK_AUTO,   ru ? L"Объединить перемещённые дубликаты" : L"Merge Moved Duplicates (Auto)");
-    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_RELINK_FOLDER, ru ? L"Найти перенесённые треки в папке..." : L"Scan Folder to Relink Missing Tracks...");
-    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_CLEAN_MISSING, ru ? L"Удалить несуществующие локальные файлы..." : L"Remove Missing Local Files...");
+    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_EXPORT_HTML,    ru ? L"Экспорт в HTML..." : L"Export to HTML...");
+    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_EXPORT_CSV,     ru ? L"Экспорт в CSV (Excel)..." : L"Export to CSV...");
+    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_EXPORT_JSON,    ru ? L"Экспорт в JSON..." : L"Export to JSON...");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_BACKUP_NOW,    ru ? L"Создать резервную копию базы..." : L"Backup Database Now...");
-    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_RESET_ALL,     ru ? L"Сбросить всю статистику..." : L"Reset All Statistics...");
+    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_SYNC_ML,        ru ? L"Синхронизация с фонотекой AIMP..." : L"Sync with AIMP Music Library...");
+    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_RELINK_AUTO,    ru ? L"Объединить перемещённые дубликаты" : L"Merge Moved Duplicates (Auto)");
+    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_RELINK_FOLDER,  ru ? L"Найти перенесённые треки в папке..." : L"Scan Folder to Relink Missing Tracks...");
+    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_CLEAN_MISSING,  ru ? L"Удалить несуществующие локальные файлы..." : L"Remove Missing Local Files...");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_BACKUP_NOW,     ru ? L"Создать резервную копию базы..." : L"Backup Database Now...");
+    AppendMenuW(hMenu, MF_STRING, IDM_TOOL_RESET_ALL,      ru ? L"Сбросить всю статистику..." : L"Reset All Statistics...");
 
     RECT rc;
     GetWindowRect(FBtnTools, &rc);
@@ -1607,14 +2891,48 @@ void TPlayCountDialog::OnToolsMenu()
 
     switch (cmd)
     {
-    case IDM_TOOL_EXPORT_CSV:    OnExportCSV(); break;
-    case IDM_TOOL_EXPORT_JSON:   OnExportJSON(); break;
-    case IDM_TOOL_SYNC_ML:       OnSyncMusicLibrary(); break;
-    case IDM_TOOL_RELINK_AUTO:   OnRelinkAuto(); break;
-    case IDM_TOOL_RELINK_FOLDER: OnRelinkFolder(); break;
-    case IDM_TOOL_CLEAN_MISSING: OnCleanMissing(); break;
-    case IDM_TOOL_BACKUP_NOW:    OnBackupNow(); break;
-    case IDM_TOOL_RESET_ALL:     OnReset(); break;
+    case IDM_TOOL_SMART_PLAYLIST: OnCreateSmartPlaylist(); break;
+    case IDM_TOOL_EXPORT_HTML:    OnExportHTML(); break;
+    case IDM_TOOL_EXPORT_CSV:     OnExportCSV(); break;
+    case IDM_TOOL_EXPORT_JSON:    OnExportJSON(); break;
+    case IDM_TOOL_SYNC_ML:        OnSyncMusicLibrary(); break;
+    case IDM_TOOL_RELINK_AUTO:    OnRelinkAuto(); break;
+    case IDM_TOOL_RELINK_FOLDER:  OnRelinkFolder(); break;
+    case IDM_TOOL_CLEAN_MISSING:  OnCleanMissing(); break;
+    case IDM_TOOL_BACKUP_NOW:     OnBackupNow(); break;
+    case IDM_TOOL_RESET_ALL:      OnReset(); break;
+    }
+}
+
+void TPlayCountDialog::OnExportHTML()
+{
+    if (!FPlugin || !FPlugin->GetDB()) return;
+    bool ru = FPlugin->IsRussian();
+    bool isDark = (GetThemeMode() == THEME_DARK);
+    wchar_t path[MAX_PATH] = L"PlayCountReport.html";
+
+    OPENFILENAMEW ofn = {0};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = FHWnd;
+    ofn.lpstrFilter = L"HTML Files (*.html;*.htm)\0*.html;*.htm\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"html";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+
+    if (GetSaveFileNameW(&ofn))
+    {
+        bool ok = FPlugin->GetDB()->ExportHTML(path, ru, isDark);
+        if (ok)
+        {
+            ShellExecuteW(FHWnd, L"open", path, NULL, NULL, SW_SHOWNORMAL);
+        }
+        else
+        {
+            MessageBoxW(FHWnd,
+                ru ? L"Ошибка записи HTML отчёта." : L"Failed to write HTML report.",
+                L"PlayCount Tracker", MB_OK | MB_ICONERROR);
+        }
     }
 }
 
@@ -1821,7 +3139,7 @@ void TPlayCountDialog::OnReset()
 }
 
 //---------------------------------------------------------------------
-// Small Win32 Helpers (Folder Browser + Inline Integer Prompt)
+// Win32 Helpers (Folder Browser, Integer Prompt, Smart Playlist Dialog)
 //---------------------------------------------------------------------
 
 bool TPlayCountDialog::BrowseForFolder(std::wstring& OutFolder)
@@ -1956,6 +3274,145 @@ bool TPlayCountDialog::PromptForInt(const wchar_t* Title, const wchar_t* Prompt,
     return st.Accepted;
 }
 
+struct TSmartPromptState
+{
+    bool Done;
+    bool Accepted;
+    int  SelectedMode;
+    HWND Radios[3];
+};
+
+static LRESULT CALLBACK SmartPromptWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    TSmartPromptState* st = (TSmartPromptState*)GetWindowLongPtrW(hWnd, GWLP_USERDATA);
+    switch (Msg)
+    {
+    case WM_CREATE:
+        st = (TSmartPromptState*)((CREATESTRUCT*)lParam)->lpCreateParams;
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)st);
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(wParam) == IDOK)
+        {
+            if (st)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    if (st->Radios[i] && SendMessageW(st->Radios[i], BM_GETCHECK, 0, 0) == BST_CHECKED)
+                        st->SelectedMode = i;
+                }
+                st->Accepted = true;
+                st->Done = true;
+            }
+            DestroyWindow(hWnd);
+            return 0;
+        }
+        if (LOWORD(wParam) == IDCANCEL)
+        {
+            if (st) { st->Accepted = false; st->Done = true; }
+            DestroyWindow(hWnd);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        if (st) { st->Accepted = false; st->Done = true; }
+        DestroyWindow(hWnd);
+        return 0;
+    }
+    return DefWindowProcW(hWnd, Msg, wParam, lParam);
+}
+
+bool TPlayCountDialog::PromptSmartPlaylist(TSmartPlaylistMode& OutMode)
+{
+    bool ru = FPlugin && FPlugin->IsRussian();
+
+    WNDCLASSEXW wc = {0};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = SmartPromptWndProc;
+    wc.hInstance = g_hInst;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = L"PlayCountSmartPlWnd";
+    RegisterClassExW(&wc);
+
+    TSmartPromptState st = { false, false, 1, { NULL, NULL, NULL } };
+    RECT prc = {0};
+    GetWindowRect(FHWnd, &prc);
+    int w = 440, h = 225;
+    int x = prc.left + ((prc.right - prc.left) - w) / 2;
+    int y = prc.top + ((prc.bottom - prc.top) - h) / 2;
+
+    HWND hDlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"PlayCountSmartPlWnd",
+        ru ? L"Создать умный плейлист" : L"Create Smart Playlist",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, FHWnd, NULL, g_hInst, &st);
+    if (!hDlg) return false;
+
+    HWND hLbl = CreateWindowW(L"STATIC",
+        ru ? L"Выберите критерий для формирования плейлиста в AIMP:" : L"Select smart playlist criterion:",
+        WS_CHILD | WS_VISIBLE, 16, 14, 400, 20, hDlg, NULL, g_hInst, NULL);
+
+    st.Radios[0] = CreateWindowW(L"BUTTON",
+        ru ? L"Забытые хиты (не слушались > 30 дней, > 10 прослушиваний)"
+           : L"Forgotten Hits (not played > 30 days, > 10 plays)",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON | WS_GROUP,
+        16, 46, 400, 22, hDlg, (HMENU)101, g_hInst, NULL);
+
+    st.Radios[1] = CreateWindowW(L"BUTTON",
+        ru ? L"Топ за месяц (лидеры прослушиваний за 30 дней)"
+           : L"Top of the Month (most played in last 30 days)",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+        16, 76, 400, 22, hDlg, (HMENU)102, g_hInst, NULL);
+
+    st.Radios[2] = CreateWindowW(L"BUTTON",
+        ru ? L"Новинки (добавлены в статистику за последнюю неделю)"
+           : L"New Additions (first played in last 7 days)",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
+        16, 106, 400, 22, hDlg, (HMENU)103, g_hInst, NULL);
+
+    SendMessageW(st.Radios[1], BM_SETCHECK, BST_CHECKED, 0);
+
+    HWND hOk = CreateWindowW(L"BUTTON", ru ? L"Создать" : L"Create",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        226, 146, 92, 28, hDlg, (HMENU)IDOK, g_hInst, NULL);
+    HWND hCan = CreateWindowW(L"BUTTON", ru ? L"Отмена" : L"Cancel",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+        326, 146, 90, 28, hDlg, (HMENU)IDCANCEL, g_hInst, NULL);
+
+    if (FUIFont)
+    {
+        SendMessageW(hLbl, WM_SETFONT, (WPARAM)(FBoldUIFont ? FBoldUIFont : FUIFont), TRUE);
+        for (int i = 0; i < 3; i++) SendMessageW(st.Radios[i], WM_SETFONT, (WPARAM)FUIFont, TRUE);
+        SendMessageW(hOk, WM_SETFONT, (WPARAM)FUIFont, TRUE);
+        SendMessageW(hCan, WM_SETFONT, (WPARAM)FUIFont, TRUE);
+    }
+
+    EnableWindow(FHWnd, FALSE);
+    ShowWindow(hDlg, SW_SHOW);
+    SetFocus(st.Radios[1]);
+
+    MSG msg;
+    while (!st.Done && GetMessageW(&msg, NULL, 0, 0) > 0)
+    {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE)
+        {
+            SendMessageW(hDlg, WM_COMMAND, IDCANCEL, 0);
+            continue;
+        }
+        if (!IsDialogMessageW(hDlg, &msg))
+        {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    EnableWindow(FHWnd, TRUE);
+    SetActiveWindow(FHWnd);
+
+    if (st.Accepted)
+        OutMode = (TSmartPlaylistMode)st.SelectedMode;
+    return st.Accepted;
+}
+
 //---------------------------------------------------------------------
 // Native GDI+ Double-Buffered Heatmap Child Control
 //---------------------------------------------------------------------
@@ -2000,7 +3457,7 @@ void TPlayCountDialog::EnsureHeatmapBuffer(int w, int h)
         BITMAPINFO bmi = {};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = w;
-        bmi.bmiHeader.biHeight = -h; // Top-down DIB matches GDI+ row order
+        bmi.bmiHeader.biHeight = -h;
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
@@ -2046,7 +3503,7 @@ LRESULT TPlayCountDialog::HandleHeatmapMessage(UINT Msg, WPARAM wParam, LPARAM l
     switch (Msg)
     {
     case WM_ERASEBKGND:
-        return 1; // Prevent flicker; WM_PAINT blits complete frame
+        return 1;
 
     case WM_SIZE:
         FHeatmapNeedsRedraw = true;

@@ -69,6 +69,8 @@ private:
 
     HWND FLblLanguage;
     HWND FComboLanguage;
+    HWND FLblTheme;
+    HWND FComboTheme;
     HWND FBtnOpenStats;
 };
 

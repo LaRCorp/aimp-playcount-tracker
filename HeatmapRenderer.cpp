@@ -56,6 +56,7 @@ static std::wstring FormatPlaysEn(int n)
 
 HeatmapRenderer::HeatmapRenderer()
     : FIsRussian(false)
+    , FIsDark(true)
     , FHoverWeek(-1)
     , FHoverDay(-1)
 {
@@ -64,6 +65,11 @@ HeatmapRenderer::HeatmapRenderer()
 void HeatmapRenderer::SetRussian(bool IsRussian)
 {
     FIsRussian = IsRussian;
+}
+
+void HeatmapRenderer::SetDarkTheme(bool IsDark)
+{
+    FIsDark = IsDark;
 }
 
 void HeatmapRenderer::SetHover(int WeekCol, int DayRow)
@@ -91,22 +97,31 @@ void HeatmapRenderer::AddRoundedRectPath(Gdiplus::GraphicsPath& path, const Gdip
     path.CloseFigure();
 }
 
-Gdiplus::Color HeatmapRenderer::GetIntensityColor(int count, int maxCount)
+Gdiplus::Color HeatmapRenderer::GetIntensityColor(int count, int maxCount) const
 {
     if (count <= 0)
-        return Gdiplus::Color(255, 0x2D, 0x2D, 0x2D); // #2D2D2D (none)
+        return FIsDark ? Gdiplus::Color(255, 0x2D, 0x2D, 0x2D)
+                       : Gdiplus::Color(255, 0xEB, 0xED, 0xF0);
 
     if (maxCount <= 1)
-        return Gdiplus::Color(255, 0xD3, 0x2F, 0x2F); // Single-play peak stays vivid
+        return FIsDark ? Gdiplus::Color(255, 0xD3, 0x2F, 0x2F)
+                       : Gdiplus::Color(255, 0x8B, 0x00, 0x00);
 
     double ratio = (double)count / (double)maxCount;
-    if (ratio <= 0.25)
-        return Gdiplus::Color(255, 0x4A, 0x1A, 0x1A); // #4A1A1A (low)
-    if (ratio <= 0.50)
-        return Gdiplus::Color(255, 0x6E, 0x12, 0x12); // #6E1212 (low-mid)
-    if (ratio <= 0.75)
-        return Gdiplus::Color(255, 0x8B, 0x00, 0x00); // #8B0000 (mid-high)
-    return Gdiplus::Color(255, 0xD3, 0x2F, 0x2F);     // #D32F2F (high)
+    if (FIsDark)
+    {
+        if (ratio <= 0.25) return Gdiplus::Color(255, 0x4A, 0x1A, 0x1A);
+        if (ratio <= 0.50) return Gdiplus::Color(255, 0x6E, 0x12, 0x12);
+        if (ratio <= 0.75) return Gdiplus::Color(255, 0x8B, 0x00, 0x00);
+        return Gdiplus::Color(255, 0xD3, 0x2F, 0x2F);
+    }
+    else
+    {
+        if (ratio <= 0.25) return Gdiplus::Color(255, 0xF5, 0xC6, 0xC6);
+        if (ratio <= 0.50) return Gdiplus::Color(255, 0xE5, 0x73, 0x73);
+        if (ratio <= 0.75) return Gdiplus::Color(255, 0xC6, 0x28, 0x28);
+        return Gdiplus::Color(255, 0x8B, 0x00, 0x00);
+    }
 }
 
 HeatmapRenderer::LayoutMetrics HeatmapRenderer::ComputeLayout(const RECT& rect) const
@@ -201,17 +216,17 @@ void HeatmapRenderer::Draw(Gdiplus::Graphics& graphics, const RECT& rect, const 
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
 
-    graphics.Clear(Gdiplus::Color(255, 0x1E, 0x1E, 0x1E));
+    graphics.Clear(FIsDark ? Gdiplus::Color(255, 0x1E, 0x1E, 0x1E) : Gdiplus::Color(255, 0xF5, 0xF6, 0xF8));
 
     LayoutMetrics m = ComputeLayout(rect);
     if (!m.Valid)
         return;
 
-    // Card surface (#252526) + border (#38383C)
+    // Card surface + border
     Gdiplus::GraphicsPath cardPath;
-    AddRoundedRectPath(cardPath, m.CardRect, 6.0f);
-    Gdiplus::SolidBrush cardBrush(Gdiplus::Color(255, 0x25, 0x25, 0x26));
-    Gdiplus::Pen cardBorder(Gdiplus::Color(255, 0x38, 0x38, 0x3C), 1.0f);
+    AddRoundedRectPath(cardPath, m.CardRect, 8.0f);
+    Gdiplus::SolidBrush cardBrush(FIsDark ? Gdiplus::Color(255, 0x25, 0x25, 0x26) : Gdiplus::Color(255, 0xFF, 0xFF, 0xFF));
+    Gdiplus::Pen cardBorder(FIsDark ? Gdiplus::Color(255, 0x38, 0x38, 0x3C) : Gdiplus::Color(255, 0xDD, 0xE1, 0xE8), 1.0f);
     graphics.FillPath(&cardBrush, &cardPath);
     graphics.DrawPath(&cardBorder, &cardPath);
 
@@ -223,9 +238,9 @@ void HeatmapRenderer::Draw(Gdiplus::Graphics& graphics, const RECT& rect, const 
     Gdiplus::Font tipTitleFont(&fontFam, 12.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
     Gdiplus::Font tipSubFont(&fontFam, 11.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 
-    Gdiplus::SolidBrush textBrush(Gdiplus::Color(255, 0xE6, 0xE6, 0xE6));
-    Gdiplus::SolidBrush dimBrush(Gdiplus::Color(255, 0x98, 0x98, 0x9E));
-    Gdiplus::SolidBrush accentTextBrush(Gdiplus::Color(255, 0xF2, 0x8B, 0x82));
+    Gdiplus::SolidBrush textBrush(FIsDark ? Gdiplus::Color(255, 0xE6, 0xE6, 0xE6) : Gdiplus::Color(255, 0x1E, 0x1E, 0x22));
+    Gdiplus::SolidBrush dimBrush(FIsDark ? Gdiplus::Color(255, 0x98, 0x98, 0x9E) : Gdiplus::Color(255, 0x66, 0x6A, 0x73));
+    Gdiplus::SolidBrush accentTextBrush(FIsDark ? Gdiplus::Color(255, 0xF2, 0x8B, 0x82) : Gdiplus::Color(255, 0x8B, 0x00, 0x00));
 
     // Title
     const wchar_t* titleStr = FIsRussian
@@ -264,13 +279,21 @@ void HeatmapRenderer::Draw(Gdiplus::Graphics& graphics, const RECT& rect, const 
 
     // Intensity legend (top right inside card)
     {
-        const Gdiplus::Color legendCols[5] = {
+        const Gdiplus::Color legendColsDark[5] = {
             Gdiplus::Color(255, 0x2D, 0x2D, 0x2D),
             Gdiplus::Color(255, 0x4A, 0x1A, 0x1A),
             Gdiplus::Color(255, 0x6E, 0x12, 0x12),
             Gdiplus::Color(255, 0x8B, 0x00, 0x00),
             Gdiplus::Color(255, 0xD3, 0x2F, 0x2F)
         };
+        const Gdiplus::Color legendColsLight[5] = {
+            Gdiplus::Color(255, 0xEB, 0xED, 0xF0),
+            Gdiplus::Color(255, 0xF5, 0xC6, 0xC6),
+            Gdiplus::Color(255, 0xE5, 0x73, 0x73),
+            Gdiplus::Color(255, 0xC6, 0x28, 0x28),
+            Gdiplus::Color(255, 0x8B, 0x00, 0x00)
+        };
+        const Gdiplus::Color* legendCols = FIsDark ? legendColsDark : legendColsLight;
         const wchar_t* lessStr = FIsRussian ? L"Меньше" : L"Less";
         const wchar_t* moreStr = FIsRussian ? L"Больше" : L"More";
 
@@ -289,7 +312,7 @@ void HeatmapRenderer::Draw(Gdiplus::Graphics& graphics, const RECT& rect, const 
         float boxesRight = rightX - (FIsRussian ? 52.0f : 38.0f);
         float boxesLeft = boxesRight - (5.0f * sq + 4.0f * gap);
 
-        Gdiplus::Pen legBorder(Gdiplus::Color(255, 0x44, 0x44, 0x48), 1.0f);
+        Gdiplus::Pen legBorder(FIsDark ? Gdiplus::Color(255, 0x44, 0x44, 0x48) : Gdiplus::Color(255, 0xD0, 0xD4, 0xDC), 1.0f);
         for (int i = 0; i < 5; i++)
         {
             Gdiplus::RectF br(boxesLeft + i * (sq + gap), legY, sq, sq);
@@ -314,7 +337,7 @@ void HeatmapRenderer::Draw(Gdiplus::Graphics& graphics, const RECT& rect, const 
     }
 
     // Top Month labels + subtle column ticks where each new month begins
-    Gdiplus::Pen monthTickPen(Gdiplus::Color(255, 0x44, 0x44, 0x4A), 1.0f);
+    Gdiplus::Pen monthTickPen(FIsDark ? Gdiplus::Color(255, 0x44, 0x44, 0x4A) : Gdiplus::Color(255, 0xD0, 0xD4, 0xDC), 1.0f);
     float lastMonthLabelRight = -1000.0f;
     for (int w = 0; w < TActivityCalendar::NUM_WEEKS; w++)
     {
@@ -393,9 +416,9 @@ void HeatmapRenderer::Draw(Gdiplus::Graphics& graphics, const RECT& rect, const 
 
     // Calendar cells (53 weeks x 7 days)
     float cornerRadius = (m.CellSize >= 16.0f) ? 3.0f : 2.0f;
-    Gdiplus::Pen subtlePen(Gdiplus::Color(255, 0x3A, 0x3A, 0x3F), 1.0f);
-    Gdiplus::Pen todayPen(Gdiplus::Color(255, 0x90, 0x90, 0x9A), 1.3f);
-    Gdiplus::Pen hoverPen(Gdiplus::Color(255, 0xFF, 0xFF, 0xFF), 1.8f);
+    Gdiplus::Pen subtlePen(FIsDark ? Gdiplus::Color(255, 0x3A, 0x3A, 0x3F) : Gdiplus::Color(255, 0xDC, 0xDF, 0xE6), 1.0f);
+    Gdiplus::Pen todayPen(FIsDark ? Gdiplus::Color(255, 0x90, 0x90, 0x9A) : Gdiplus::Color(255, 0x55, 0x55, 0x60), 1.3f);
+    Gdiplus::Pen hoverPen(FIsDark ? Gdiplus::Color(255, 0xFF, 0xFF, 0xFF) : Gdiplus::Color(255, 0x1E, 0x1E, 0x22), 1.8f);
     Gdiplus::GraphicsPath cellPath;
 
     for (int w = 0; w < TActivityCalendar::NUM_WEEKS; w++)
@@ -483,8 +506,8 @@ void HeatmapRenderer::Draw(Gdiplus::Graphics& graphics, const RECT& rect, const 
 
             Gdiplus::GraphicsPath tipPath;
             AddRoundedRectPath(tipPath, tipRect, 5.0f);
-            Gdiplus::SolidBrush tipBg(Gdiplus::Color(245, 0x16, 0x16, 0x18));
-            Gdiplus::Pen tipBorder(Gdiplus::Color(255, 0x58, 0x58, 0x60), 1.0f);
+            Gdiplus::SolidBrush tipBg(FIsDark ? Gdiplus::Color(245, 0x16, 0x16, 0x18) : Gdiplus::Color(248, 0xFF, 0xFF, 0xFF));
+            Gdiplus::Pen tipBorder(FIsDark ? Gdiplus::Color(255, 0x58, 0x58, 0x60) : Gdiplus::Color(255, 0xC8, 0xCC, 0xD4), 1.0f);
             graphics.FillPath(&tipBg, &tipPath);
             graphics.DrawPath(&tipBorder, &tipPath);
 

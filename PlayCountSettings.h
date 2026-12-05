@@ -23,6 +23,12 @@ enum TLanguageMode
     LANG_RU   = 2
 };
 
+enum TThemeMode
+{
+    THEME_DARK  = 0,
+    THEME_LIGHT = 1
+};
+
 struct TPluginSettings
 {
     int  MinSeconds;          // Minimum seconds to count a play (default: 15)
@@ -37,6 +43,7 @@ struct TPluginSettings
     bool WriteFileTags;       // Legacy: write back ML props via TagEditor (off by default)
     int  LanguageMode;        // TLanguageMode (default: LANG_AUTO)
     bool MatchMovedBySignature; // Auto-match moved/renamed tracks by signature (tags/filename+duration)
+    int  ThemeMode;           // TThemeMode (default: THEME_DARK)
 
     TPluginSettings()
         : MinSeconds(15)
@@ -51,6 +58,7 @@ struct TPluginSettings
         , WriteFileTags(false)
         , LanguageMode(LANG_AUTO)
         , MatchMovedBySignature(true)
+        , ThemeMode(THEME_DARK)
     {
     }
 
@@ -62,6 +70,7 @@ struct TPluginSettings
         if (MinPercent > 100) MinPercent = 100;
         if (RuleMode != RULE_OR && RuleMode != RULE_AND) RuleMode = RULE_OR;
         if (LanguageMode < LANG_AUTO || LanguageMode > LANG_RU) LanguageMode = LANG_AUTO;
+        if (ThemeMode != THEME_DARK && ThemeMode != THEME_LIGHT) ThemeMode = THEME_DARK;
     }
 };
 

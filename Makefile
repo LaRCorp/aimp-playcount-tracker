@@ -10,9 +10,9 @@ else
 endif
 
 CXXFLAGS = -O2 -std=c++20 -shared -static -D_UNICODE -DUNICODE -finput-charset=UTF-8 -fexec-charset=UTF-8 -I"$(SDK_CPP)"
-LDFLAGS  = -lole32 -luuid -lcomctl32 -loleaut32 -lgdi32 -lgdiplus -luser32 -lcomdlg32 -lshell32 -static
+LDFLAGS  = -lole32 -luuid -lcomctl32 -loleaut32 -lgdi32 -lgdiplus -luser32 -lcomdlg32 -lshell32 -lwinhttp -static
 TARGET   = PlayCountPlugin.dll
-OBJS     = PlayCountPlugin.o PlayCountDatabase.o PlayCountDialog.o PlayCountOptionsFrame.o HeatmapRenderer.o PlayCountPlugin_res.o
+OBJS     = PlayCountPlugin.o PlayCountDatabase.o PlayCountDialog.o PlayCountOptionsFrame.o HeatmapRenderer.o LierTagsClient.o PlayCountPlugin_res.o
 
 .PHONY: all clean
 
@@ -28,7 +28,10 @@ PlayCountPlugin.o: PlayCountPlugin.cpp PlayCountPlugin.h PlayCountDatabase.h Pla
 PlayCountDatabase.o: PlayCountDatabase.cpp PlayCountDatabase.h
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
-PlayCountDialog.o: PlayCountDialog.cpp PlayCountDialog.h PlayCountPlugin.h PlayCountDatabase.h PlayCountSettings.h HeatmapRenderer.h
+PlayCountDialog.o: PlayCountDialog.cpp PlayCountDialog.h PlayCountPlugin.h PlayCountDatabase.h PlayCountSettings.h HeatmapRenderer.h PlayCountTheme.h LierTagsClient.h
+	$(CXX) $(CXXFLAGS) -c -o $@ $<
+
+LierTagsClient.o: LierTagsClient.cpp LierTagsClient.h
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
 HeatmapRenderer.o: HeatmapRenderer.cpp HeatmapRenderer.h

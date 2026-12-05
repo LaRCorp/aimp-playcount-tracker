@@ -507,6 +507,18 @@ bool TPlayCountDatabase::DurationsMatch(double d1, double d2, double maxDiff)
     return std::fabs(d1 - d2) <= maxDiff;
 }
 
+double TPlayCountDatabase::ComputeListenPercent(const TPlayEntry& e)
+{
+    if (e.Duration <= 0.0 || e.TotalPlayTime <= 0.0)
+        return -1.0;
+
+    double avgListen = (e.Count > 0) ? (e.TotalPlayTime / (double)e.Count) : e.TotalPlayTime;
+    double pct = (avgListen / e.Duration) * 100.0;
+    if (pct < 0.0) pct = 0.0;
+    if (pct > 100.0) pct = 100.0;
+    return pct;
+}
+
 //---------------------------------------------------------------------
 // TPlayCountDatabase
 //---------------------------------------------------------------------
@@ -1849,6 +1861,285 @@ bool TPlayCountDatabase::ExportJSON(const wchar_t* FilePath)
     return true;
 }
 
+static std::string EscapeHTML(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (size_t i = 0; i < s.size(); i++)
+    {
+        switch (s[i])
+        {
+        case '&':  out += "&amp;"; break;
+        case '<':  out += "&lt;"; break;
+        case '>':  out += "&gt;"; break;
+        case '"':  out += "&quot;"; break;
+        case '\'': out += "&#39;"; break;
+        default:   out.push_back(s[i]); break;
+        }
+    }
+    return out;
+}
+
+static std::string FormatDurationHTML(double secs, bool ru)
+{
+    if (secs < 0.0) secs = 0.0;
+    long long total = (long long)(secs + 0.5);
+    long long h = total / 3600;
+    long long m = (total % 3600) / 60;
+    long long s = total % 60;
+    char buf[64];
+    if (h > 0)
+        std::snprintf(buf, sizeof(buf), ru ? "%lldч %02lldм" : "%lldh %02lldm", h, m);
+    else if (m > 0)
+        std::snprintf(buf, sizeof(buf), ru ? "%lldм %02lldс" : "%lldm %02lds", m, s);
+    else
+        std::snprintf(buf, sizeof(buf), ru ? "%lldс" : "%llds", s);
+    return buf;
+}
+
+static std::string FormatDateShortHTML(double oleDate)
+{
+    if (oleDate <= 0.0) return "-";
+    SYSTEMTIME st = {0};
+    if (!VariantTimeToSystemTime(oleDate, &st)) return "-";
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%02d.%02d.%04d", st.wDay, st.wMonth, st.wYear);
+    return buf;
+}
+
+bool TPlayCountDatabase::ExportHTML(const wchar_t* FilePath, bool IsRussian, bool IsDarkTheme)
+{
+    if (!FilePath || !FilePath[0]) return false;
+
+    TSummaryStats stats;
+    GetSummaryStats(stats);
+
+    std::vector<TPlayEntry> topTracks;
+    GetTopTracks(50, topTracks);
+
+    std::vector<ArtistStat> topArtists;
+    GetTopArtists(10, topArtists, 0);
+
+    TScopedHandle hFile(CreateFileW(FilePath, GENERIC_WRITE, 0,
+        NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL));
+    if (!hFile.IsValid()) return false;
+
+    const char* bg       = IsDarkTheme ? "#1E1E1E" : "#F5F6F8";
+    const char* cardBg   = IsDarkTheme ? "#252526" : "#FFFFFF";
+    const char* border   = IsDarkTheme ? "#38383D" : "#DCE0E8";
+    const char* textCol  = IsDarkTheme ? "#EEEEEE" : "#1E1E22";
+    const char* mutedCol = IsDarkTheme ? "#AAAAAA" : "#666A73";
+    const char* rowAlt   = IsDarkTheme ? "#252526" : "#F8F9FB";
+    const char* rowHover = IsDarkTheme ? "#3A3A3A" : "#EAECEF";
+    const char* barBg    = IsDarkTheme ? "#333338" : "#E1E4EB";
+
+    std::string pageTitle = IsRussian ? "Моя музыкальная статистика" : "My Music Statistics";
+
+    std::string html;
+    html.reserve(32768);
+    html += "<!DOCTYPE html>\n<html lang=\"";
+    html += (IsRussian ? "ru" : "en");
+    html += "\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>";
+    html += pageTitle + " — PlayCount Tracker</title>\n<style>\n";
+    html += "body{margin:0;padding:28px 20px;font-family:'Segoe UI',system-ui,sans-serif;background:" + std::string(bg) + ";color:" + std::string(textCol) + ";}\n";
+    html += ".wrap{max-width:1160px;margin:0 auto;}\n";
+    html += ".hdr{display:flex;justify-content:space-between;align-items:baseline;border-bottom:2px solid #8B0000;padding-bottom:12px;margin-bottom:22px;flex-wrap:wrap;gap:8px;}\n";
+    html += ".hdr h1{margin:0;font-size:24px;font-weight:600;}\n";
+    html += ".hdr span{color:" + std::string(mutedCol) + ";font-size:13px;}\n";
+    html += ".cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-bottom:22px;}\n";
+    html += ".card{background:" + std::string(cardBg) + ";border:1px solid " + std::string(border) + ";border-radius:8px;padding:16px 18px;box-shadow:0 4px 14px rgba(0,0,0,0.16);}\n";
+    html += ".card .lbl{font-size:12px;color:" + std::string(mutedCol) + ";margin-bottom:6px;}\n";
+    html += ".card .val{font-size:22px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}\n";
+    html += ".card .sub{font-size:12px;color:" + std::string(mutedCol) + ";margin-top:4px;}\n";
+    html += ".panel{background:" + std::string(cardBg) + ";border:1px solid " + std::string(border) + ";border-radius:8px;padding:18px;margin-bottom:22px;box-shadow:0 4px 14px rgba(0,0,0,0.12);}\n";
+    html += ".panel h2{margin:0 0 14px 0;font-size:16px;font-weight:600;}\n";
+    html += "table{width:100%;border-collapse:collapse;font-size:13px;}\n";
+    html += "th{text-align:left;padding:10px 8px;border-bottom:2px solid #8B0000;color:" + std::string(mutedCol) + ";font-weight:600;}\n";
+    html += "td{padding:9px 8px;border-bottom:1px solid " + std::string(border) + ";vertical-align:middle;}\n";
+    html += "tbody tr:nth-child(even){background:" + std::string(rowAlt) + ";}\n";
+    html += "tbody tr:hover{background:" + std::string(rowHover) + ";}\n";
+    html += ".num{text-align:right;font-variant-numeric:tabular-nums;}\n";
+    html += ".pbar{display:inline-flex;align-items:center;gap:8px;min-width:110px;}\n";
+    html += ".ptrack{flex:1;height:6px;background:" + std::string(barBg) + ";border-radius:3px;overflow:hidden;}\n";
+    html += ".pfill{height:100%;background:linear-gradient(90deg,#8B0000,#D32F2F);border-radius:3px;}\n";
+    html += "</style>\n</head>\n<body>\n<div class=\"wrap\">\n";
+
+    SYSTEMTIME stNow = {0};
+    GetLocalTime(&stNow);
+    char genBuf[64];
+    std::snprintf(genBuf, sizeof(genBuf), "%02d.%02d.%04d %02d:%02d",
+        stNow.wDay, stNow.wMonth, stNow.wYear, stNow.wHour, stNow.wMinute);
+
+    html += "<div class=\"hdr\"><h1>" + pageTitle + "</h1><span>PlayCount Tracker • " + std::string(genBuf) + "</span></div>\n";
+
+    char tmp[128];
+    double totalHours = stats.TotalPlayTime / 3600.0;
+    double avgMins = stats.AvgTrackDurationSec / 60.0;
+    std::string favArtist = stats.FavoriteArtist.empty()
+        ? "-" : EscapeHTML(WideToUtf8(stats.FavoriteArtist));
+
+    html += "<div class=\"cards\">\n";
+    std::snprintf(tmp, sizeof(tmp), "%d", stats.TotalPlays);
+    html += "<div class=\"card\"><div class=\"lbl\">" + std::string(IsRussian ? "Всего прослушано" : "Total Played") + "</div><div class=\"val\">" + std::string(tmp) + "</div>";
+    std::snprintf(tmp, sizeof(tmp), IsRussian ? "Треков в базе: %d" : "Active tracks: %d", stats.ActiveTrackCount);
+    html += "<div class=\"sub\">" + std::string(tmp) + "</div></div>\n";
+
+    std::snprintf(tmp, sizeof(tmp), IsRussian ? "%.1f ч" : "%.1f h", totalHours);
+    html += "<div class=\"card\"><div class=\"lbl\">" + std::string(IsRussian ? "Общее время" : "Total Time") + "</div><div class=\"val\">" + std::string(tmp) + "</div>";
+    html += "<div class=\"sub\">" + std::string(IsRussian ? "Сегодня: " : "Today: ") + FormatDurationHTML(stats.TimeToday, IsRussian) + "</div></div>\n";
+
+    std::snprintf(tmp, sizeof(tmp), IsRussian ? "%.1f мин" : "%.1f min", avgMins);
+    html += "<div class=\"card\"><div class=\"lbl\">" + std::string(IsRussian ? "Средний трек" : "Average Track") + "</div><div class=\"val\">" + std::string(tmp) + "</div>";
+    std::snprintf(tmp, sizeof(tmp), IsRussian ? "Пропусков: %d" : "Skips: %d", stats.TotalSkips);
+    html += "<div class=\"sub\">" + std::string(tmp) + "</div></div>\n";
+
+    html += "<div class=\"card\"><div class=\"lbl\">" + std::string(IsRussian ? "Любимый артист" : "Favorite Artist") + "</div><div class=\"val\" title=\"" + favArtist + "\">" + favArtist + "</div>";
+    std::snprintf(tmp, sizeof(tmp), IsRussian ? "Прослушиваний: %d" : "Plays: %d", stats.FavoriteArtistPlays);
+    html += "<div class=\"sub\">" + std::string(tmp) + "</div></div>\n";
+    html += "</div>\n";
+
+    // Inline SVG chart: Top 10 Artists
+    if (!topArtists.empty())
+    {
+        int maxPlays = 1;
+        for (size_t i = 0; i < topArtists.size(); i++)
+            if (topArtists[i].PlayCount > maxPlays) maxPlays = topArtists[i].PlayCount;
+
+        int rowH = 30;
+        int svgH = (int)topArtists.size() * rowH + 16;
+        html += "<div class=\"panel\"><h2>" + std::string(IsRussian ? "Топ-10 исполнителей" : "Top 10 Artists") + "</h2>\n";
+        html += "<svg viewBox=\"0 0 900 " + std::to_string(svgH) + "\" width=\"100%\" height=\"" + std::to_string(svgH) + "\" xmlns=\"http://www.w3.org/2000/svg\">\n";
+        html += "<defs><linearGradient id=\"barGrad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"><stop offset=\"0%\" stop-color=\"#8B0000\"/><stop offset=\"100%\" stop-color=\"#D32F2F\"/></linearGradient></defs>\n";
+        for (size_t i = 0; i < topArtists.size(); i++)
+        {
+            const ArtistStat& a = topArtists[i];
+            int y = 8 + (int)i * rowH;
+            double barW = ((double)a.PlayCount / (double)maxPlays) * 560.0;
+            if (barW < 4.0) barW = 4.0;
+            std::string nameUtf8 = EscapeHTML(WideToUtf8(a.Name));
+            if (nameUtf8.size() > 38) nameUtf8 = nameUtf8.substr(0, 35) + "...";
+
+            html += "<text x=\"4\" y=\"" + std::to_string(y + 17) + "\" fill=\"" + std::string(textCol) + "\" font-size=\"13\" font-family=\"Segoe UI,sans-serif\">" + nameUtf8 + "</text>\n";
+            html += "<rect x=\"240\" y=\"" + std::to_string(y + 4) + "\" width=\"560\" height=\"18\" rx=\"4\" fill=\"" + std::string(barBg) + "\"/>\n";
+            html += "<rect x=\"240\" y=\"" + std::to_string(y + 4) + "\" width=\"" + std::to_string((int)barW) + "\" height=\"18\" rx=\"4\" fill=\"url(#barGrad)\"/>\n";
+            html += "<text x=\"812\" y=\"" + std::to_string(y + 17) + "\" fill=\"" + std::string(mutedCol) + "\" font-size=\"12\" font-family=\"Segoe UI,sans-serif\">" + std::to_string(a.PlayCount) + "</text>\n";
+        }
+        html += "</svg></div>\n";
+    }
+
+    // Top 50 tracks table
+    html += "<div class=\"panel\"><h2>" + std::string(IsRussian ? "Топ-50 треков" : "Top 50 Tracks") + "</h2>\n";
+    html += "<table><thead><tr><th>#</th><th>" + std::string(IsRussian ? "Трек" : "Track") + "</th><th>"
+         + std::string(IsRussian ? "Альбом" : "Album") + "</th><th class=\"num\">"
+         + std::string(IsRussian ? "Просл." : "Plays") + "</th><th>"
+         + std::string(IsRussian ? "% прослушано" : "Listened %") + "</th><th class=\"num\">"
+         + std::string(IsRussian ? "Время" : "Time") + "</th><th>"
+         + std::string(IsRussian ? "Последний раз" : "Last Played") + "</th></tr></thead><tbody>\n";
+
+    for (size_t i = 0; i < topTracks.size(); i++)
+    {
+        const TPlayEntry& e = topTracks[i];
+        std::wstring titleDisp;
+        if (!e.Artist.empty() && e.Artist != L"Unknown" && !e.Title.empty())
+            titleDisp = e.Artist + L" - " + e.Title;
+        else if (!e.Title.empty())
+            titleDisp = e.Title;
+        else
+            titleDisp = ExtractFileName(e.DisplayURI.empty() ? e.URI : e.DisplayURI);
+
+        double pct = ComputeListenPercent(e);
+        char pctBuf[32];
+        int pctBar = 0;
+        if (pct >= 0.0)
+        {
+            pctBar = (int)(pct + 0.5);
+            std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", pctBar);
+        }
+        else
+        {
+            std::snprintf(pctBuf, sizeof(pctBuf), "-");
+        }
+
+        html += "<tr><td>" + std::to_string(i + 1) + "</td>";
+        html += "<td>" + EscapeHTML(WideToUtf8(titleDisp)) + "</td>";
+        html += "<td>" + EscapeHTML(WideToUtf8(e.Album.empty() ? L"-" : e.Album)) + "</td>";
+        html += "<td class=\"num\">" + std::to_string(e.Count) + "</td>";
+        html += "<td><div class=\"pbar\"><div class=\"ptrack\"><div class=\"pfill\" style=\"width:" + std::to_string(pctBar) + "%\"></div></div><span>" + std::string(pctBuf) + "</span></div></td>";
+        html += "<td class=\"num\">" + FormatDurationHTML(e.TotalPlayTime, IsRussian) + "</td>";
+        html += "<td>" + FormatDateShortHTML(e.LastPlayDate) + "</td></tr>\n";
+    }
+    html += "</tbody></table></div>\n</div>\n</body>\n</html>\n";
+
+    if (!WriteBytes(hFile.Handle, html.data(), (DWORD)html.size()))
+        return false;
+    FlushFileBuffers(hFile.Handle);
+    return true;
+}
+
+void TPlayCountDatabase::GetSmartPlaylistURIs(TSmartPlaylistMode Mode, std::vector<std::wstring>& OutURIs, int MaxTracks)
+{
+    OutURIs.clear();
+    if (MaxTracks <= 0) MaxTracks = 100;
+
+    SYSTEMTIME st = {0};
+    GetLocalTime(&st);
+    double now = 0.0;
+    SystemTimeToVariantTime(&st, &now);
+
+    std::vector<TPlayEntry> candidates;
+    if (Mode == SMART_TOP_MONTH)
+    {
+        std::vector<TPlayEntry> period;
+        GetPeriodEntries(30, period);
+        for (size_t i = 0; i < period.size(); i++)
+        {
+            if (period[i].Count > 0)
+                candidates.push_back(period[i]);
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const TPlayEntry& a, const TPlayEntry& b) {
+            if (a.Count != b.Count) return a.Count > b.Count;
+            return a.TotalPlayTime > b.TotalPlayTime;
+        });
+    }
+    else if (Mode == SMART_FORGOTTEN_HITS)
+    {
+        std::vector<TPlayEntry> all;
+        CopyEntries(all);
+        for (size_t i = 0; i < all.size(); i++)
+        {
+            const TPlayEntry& e = all[i];
+            if (e.Count > 10 && e.LastPlayDate > 0.0 && (now - e.LastPlayDate) > 30.0)
+                candidates.push_back(e);
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const TPlayEntry& a, const TPlayEntry& b) {
+            if (a.Count != b.Count) return a.Count > b.Count;
+            return a.LastPlayDate < b.LastPlayDate;
+        });
+    }
+    else // SMART_NEW_ADDITIONS
+    {
+        std::vector<TPlayEntry> all;
+        CopyEntries(all);
+        for (size_t i = 0; i < all.size(); i++)
+        {
+            const TPlayEntry& e = all[i];
+            if (e.FirstPlayDate > 0.0 && (now - e.FirstPlayDate) <= 7.0)
+                candidates.push_back(e);
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const TPlayEntry& a, const TPlayEntry& b) {
+            if (a.FirstPlayDate != b.FirstPlayDate) return a.FirstPlayDate > b.FirstPlayDate;
+            return a.Count > b.Count;
+        });
+    }
+
+    for (size_t i = 0; i < candidates.size() && (int)OutURIs.size() < MaxTracks; i++)
+    {
+        const std::wstring& u = candidates[i].DisplayURI.empty() ? candidates[i].URI : candidates[i].DisplayURI;
+        if (!u.empty() && !IsLocalFileMissing(u))
+            OutURIs.push_back(u);
+    }
+}
+
 //---------------------------------------------------------------------
 // Aggregates & Period Queries
 //---------------------------------------------------------------------
@@ -1990,12 +2281,39 @@ void TPlayCountDatabase::GetSummaryStats(TSummaryStats& Out)
 
     TDBLock lock(&FLock);
     Out.TotalEntries = (int)FEntries.size();
+    double durSum = 0.0;
+    int durCount = 0;
+    std::map<std::wstring, int> artistPlays;
     for (size_t i = 0; i < FEntries.size(); i++)
     {
-        if (FEntries[i].Count > 0) Out.ActiveTrackCount++;
+        if (FEntries[i].Count > 0)
+        {
+            Out.ActiveTrackCount++;
+            if (FEntries[i].Duration > 0.0)
+            {
+                durSum += FEntries[i].Duration;
+                durCount++;
+            }
+            if (!FEntries[i].Artist.empty() && FEntries[i].Artist != L"Unknown")
+                artistPlays[FEntries[i].Artist] += FEntries[i].Count;
+        }
         Out.TotalPlays += FEntries[i].Count;
         Out.TotalSkips += FEntries[i].SkipCount;
         Out.TotalPlayTime += FEntries[i].TotalPlayTime;
+    }
+
+    if (durCount > 0)
+        Out.AvgTrackDurationSec = durSum / (double)durCount;
+    else if (Out.TotalPlays > 0)
+        Out.AvgTrackDurationSec = Out.TotalPlayTime / (double)Out.TotalPlays;
+
+    for (auto& kv : artistPlays)
+    {
+        if (kv.second > Out.FavoriteArtistPlays)
+        {
+            Out.FavoriteArtistPlays = kv.second;
+            Out.FavoriteArtist = kv.first;
+        }
     }
 
     for (size_t i = 0; i < FHistory.size(); i++)

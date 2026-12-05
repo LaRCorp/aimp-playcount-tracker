@@ -24,6 +24,7 @@ enum
     IDC_OPT_MILESTONES,
     IDC_OPT_WRITE_TAGS,
     IDC_OPT_LANGUAGE,
+    IDC_OPT_THEME,
     IDC_OPT_OPEN_STATS
 };
 
@@ -50,6 +51,8 @@ TPlayCountOptionsFrame::TPlayCountOptionsFrame(TPlayCountPlugin* Plugin)
     , FChkWriteTags(NULL)
     , FLblLanguage(NULL)
     , FComboLanguage(NULL)
+    , FLblTheme(NULL)
+    , FComboTheme(NULL)
     , FBtnOpenStats(NULL)
 {
 }
@@ -222,7 +225,7 @@ LRESULT TPlayCountOptionsFrame::HandleMessage(UINT Msg, WPARAM wParam, LPARAM lP
         {
             if ((id >= IDC_OPT_PARTIAL_TIME && id <= IDC_OPT_WRITE_TAGS && code == BN_CLICKED) ||
                 ((id == IDC_OPT_MIN_SEC || id == IDC_OPT_MIN_PCT) && code == EN_CHANGE) ||
-                ((id == IDC_OPT_RULE_MODE || id == IDC_OPT_LANGUAGE) && code == CBN_SELCHANGE))
+                ((id == IDC_OPT_RULE_MODE || id == IDC_OPT_LANGUAGE || id == IDC_OPT_THEME) && code == CBN_SELCHANGE))
             {
                 NotifyModified();
             }
@@ -325,9 +328,18 @@ void TPlayCountOptionsFrame::CreateControls()
         180, 318, 180, 100, FHWnd, (HMENU)IDC_OPT_LANGUAGE, g_hInst, NULL);
     setFont(FComboLanguage);
 
+    FLblTheme = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+        12, 352, 160, 18, FHWnd, NULL, g_hInst, NULL);
+    setFont(FLblTheme);
+
+    FComboTheme = CreateWindowW(L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
+        180, 348, 180, 100, FHWnd, (HMENU)IDC_OPT_THEME, g_hInst, NULL);
+    setFont(FComboTheme);
+
     FBtnOpenStats = CreateWindowW(L"BUTTON", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        12, 354, 220, 28, FHWnd, (HMENU)IDC_OPT_OPEN_STATS, g_hInst, NULL);
+        12, 386, 220, 28, FHWnd, (HMENU)IDC_OPT_OPEN_STATS, g_hInst, NULL);
     setFont(FBtnOpenStats);
 }
 
@@ -385,6 +397,13 @@ void TPlayCountOptionsFrame::ApplyLocalization()
     SendMessageW(FComboLanguage, CB_ADDSTRING, 0, (LPARAM)L"Русский");
     SendMessageW(FComboLanguage, CB_SETCURSEL, (curLang >= 0 && curLang <= 2) ? curLang : FPlugin->GetSettings().LanguageMode, 0);
 
+    SetWindowTextW(FLblTheme,        ru ? L"Тема окна статистики:" : L"Statistics window theme:");
+    int curTheme = (int)SendMessageW(FComboTheme, CB_GETCURSEL, 0, 0);
+    SendMessageW(FComboTheme, CB_RESETCONTENT, 0, 0);
+    SendMessageW(FComboTheme, CB_ADDSTRING, 0, (LPARAM)(ru ? L"Тёмная (Dark)" : L"Dark"));
+    SendMessageW(FComboTheme, CB_ADDSTRING, 0, (LPARAM)(ru ? L"Светлая (Light)" : L"Light"));
+    SendMessageW(FComboTheme, CB_SETCURSEL, (curTheme >= 0 && curTheme <= 1) ? curTheme : FPlugin->GetSettings().ThemeMode, 0);
+
     SetWindowTextW(FBtnOpenStats,    ru ? L"Открыть окно статистики..." : L"Open Statistics Window...");
 
     FUpdating = prevUpdating;
@@ -411,6 +430,7 @@ void TPlayCountOptionsFrame::ConfigLoad()
     SendMessageW(FChkMilestones,   BM_SETCHECK, s.ShowMilestoneToast ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(FChkWriteTags,    BM_SETCHECK, s.WriteFileTags ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(FComboLanguage,   CB_SETCURSEL, s.LanguageMode, 0);
+    SendMessageW(FComboTheme,      CB_SETCURSEL, s.ThemeMode, 0);
 
     FUpdating = false;
 }
@@ -439,6 +459,9 @@ void TPlayCountOptionsFrame::ConfigSave()
 
     int lang = (int)SendMessageW(FComboLanguage, CB_GETCURSEL, 0, 0);
     if (lang >= 0) s.LanguageMode = lang;
+
+    int theme = (int)SendMessageW(FComboTheme, CB_GETCURSEL, 0, 0);
+    if (theme >= 0) s.ThemeMode = theme;
 
     s.Clamp();
     FPlugin->UpdateSettings(s);

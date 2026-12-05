@@ -19,6 +19,7 @@ public:
     HeatmapRenderer();
 
     void SetRussian(bool IsRussian);
+    void SetDarkTheme(bool IsDark);
     void SetHover(int WeekCol, int DayRow);
 
     int GetHoverWeek() const { return FHoverWeek; }
@@ -40,10 +41,11 @@ private:
 
     LayoutMetrics ComputeLayout(const RECT& rect) const;
     static void AddRoundedRectPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r, float radius);
-    static Gdiplus::Color GetIntensityColor(int count, int maxCount);
+    Gdiplus::Color GetIntensityColor(int count, int maxCount) const;
 
 private:
     bool FIsRussian;
+    bool FIsDark;
     int  FHoverWeek;
     int  FHoverDay;
 };

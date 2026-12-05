@@ -103,6 +103,9 @@ struct TSummaryStats
     double TimeToday;
     double Time7Days;
     double Time30Days;
+    double AvgTrackDurationSec;
+    std::wstring FavoriteArtist;
+    int    FavoriteArtistPlays;
 
     TSummaryStats()
         : ActiveTrackCount(0)
@@ -116,8 +119,17 @@ struct TSummaryStats
         , TimeToday(0.0)
         , Time7Days(0.0)
         , Time30Days(0.0)
+        , AvgTrackDurationSec(0.0)
+        , FavoriteArtistPlays(0)
     {
     }
+};
+
+enum TSmartPlaylistMode
+{
+    SMART_FORGOTTEN_HITS = 0, // Count > 10 and not played in > 30 days
+    SMART_TOP_MONTH      = 1, // Most plays in last 30 days
+    SMART_NEW_ADDITIONS  = 2  // First played in last 7 days
 };
 
 struct TRelinkReport
@@ -184,6 +196,7 @@ public:
     static std::wstring CanonicalizeFileName(const std::wstring& URI);
     static bool IsGenericFileName(const std::wstring& s);
     static bool DurationsMatch(double d1, double d2, double maxDiff = 2.5);
+    static double ComputeListenPercent(const TPlayEntry& e);
 
     // Persistence (supports PLDB v1, PLD2 v2, PLD3 v3 + atomic write & .bak fallback)
     bool Load(const wchar_t* FilePath);
@@ -262,6 +275,10 @@ public:
     // Exports
     bool ExportCSV(const wchar_t* FilePath);
     bool ExportJSON(const wchar_t* FilePath);
+    bool ExportHTML(const wchar_t* FilePath, bool IsRussian, bool IsDarkTheme);
+
+    // Smart playlists (returns playable URIs)
+    void GetSmartPlaylistURIs(TSmartPlaylistMode Mode, std::vector<std::wstring>& OutURIs, int MaxTracks = 100);
 
     // Aggregates & queries
     int    GetTotalPlays();

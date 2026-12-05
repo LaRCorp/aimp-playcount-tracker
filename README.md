@@ -20,18 +20,23 @@
 - **Milestone Toast Notifications:** Optional AIMP notification toast at milestone play counts (`10`, `25`, `50`, `100`, `250`, `500`, `750`, ...).
 - **Optional File Tag Sync:** Legacy write-back of play count / last-played properties to AIMP's file tag editor (`WriteFileTags`, disabled by default so audio files stay untouched).
 
-### Dark Statistics & Analytics Window (`Ctrl+Shift+P`)
-- **5 Interactive Views:**
-  - **Tracks:** Ranked list with Artist — Title, Album, Plays, Skips, Listen Time, Length, and Last Played date.
+### Modern GDI+ Statistics & Analytics Window (`Ctrl+Shift+P`)
+- **Custom Borderless GDI+ Chrome:** Frameless resizable window (`WM_NCHITTEST` / `WM_NCCALCSIZE`) with a flat GDI+ title bar, vector 16×16 plugin icon, custom theme toggle, minimize, maximize/restore, and close buttons.
+- **Dashboard Summary Cards:** 4 rounded GDI+ KPI cards with soft shadows and vector icons at the top of the window: **Total Played**, **Total Time** (hours), **Average Track** (minutes), and **Favorite Artist**.
+- **Dark & Light Themes:** Switch seamlessly between **Dark** (`#1E1E1E` / `#252526` / `#8B0000`) and **Light** themes via the title bar button or AIMP Options; all GDI+ cards, tabs, `ListView`, and heatmap calendar redraw dynamically.
+- **Animated Pill-Shaped Tabs (`5` Views):**
+  - **Tracks:** Ranked list with audio format badges (`MP3`, `FLAC`, `WAV`, `OGG`, `OPUS`, `M4A`, `NET`), Artist — Title with subtle bottom progress strip, Album, Plays, **Listened %** (`%` progress bar computed on the fly from `TotalPlayTime / Duration`), Skips, Listen Time, Length, and Last Played (`DD.MM.YYYY`).
   - **Artists:** Aggregated tracks count, total plays, total listening time, average plays per track, and last played date.
   - **Albums:** Artist — Album aggregation with track counts, plays, listening time, and last played date.
-  - **History:** Chronological log of play and skip events (`PLH1`).
-  - **Activity (GDI+ Calendar):** Flicker-free double-buffered FACEIT / GitHub-style 53-week × 7-day (`Mon–Sun`) daily contribution calendar in a dark-red palette (`#2D2D2D` .. `#D32F2F`) with clear month headers (`Jan`–`Dec`), weekday axis, today marker, `PLH1` + legacy `LastPlayDate` fallback, custom dark GDI+ hover tooltip with full date & play count, and click-to-filter tracks played on that exact date.
-- **Period Filter:** `All Time`, `Today`, `Last 7 Days`, `Last 30 Days`, `Last Year`.
+  - **History:** Chronological log of play and skip events (`PLH1`) with **Custom Date Range** pickers (`From` / `To`) in addition to period presets.
+  - **Activity (GDI+ Calendar):** Flicker-free double-buffered FACEIT / GitHub-style 53-week × 7-day (`Mon–Sun`) daily contribution calendar in Dark and Light palettes with clear month headers (`Jan`–`Dec`), weekday axis, today marker, `PLH1` + legacy `LastPlayDate` fallback, custom GDI+ hover tooltip with full date & play count, and click-to-filter tracks played on that exact date.
+- **Styled Virtual `ListView`:** Custom GDI+ column headers (`Segoe UI`, 10pt), zebra-striped rows, hover row highlight (`#3A3A3A` in dark mode), and 50% `#8B0000` selection blend.
+- **Period Filter:** `All Time`, `Today`, `Last 7 Days`, `Last 30 Days`, `Last Year` (+ `Custom Range` in History).
 - **Live Debounced Search & Sorting:** Filter by artist, title, album, genre, or path across tabs; click column headers to sort; double-click tracks to play or double-click artists/albums to drill down.
-- **Context Menu Actions:** Play track directly in AIMP, add to active playlist, open containing folder in Explorer, edit play count manually, or remove an entry.
-- **One-Click Playlist Creation:** Generate a **Top-50** playlist (or an artist playlist) directly inside AIMP via `IAIMPServicePlaylistManager`.
+- **Context Menu Actions:** Play track directly in AIMP, add to active playlist, open containing folder in Explorer, **Send to LierTags** (`POST http://127.0.0.1:8766/api/import` via WinHTTP), edit play count manually, or remove an entry.
+- **Top-50 & Smart Playlists:** Generate a **Top-50** playlist, an artist/album playlist, or a **Smart Playlist** (*Forgotten Hits*, *Top of the Month*, *New Additions*) directly inside AIMP via `IAIMPServicePlaylistManager`.
 - **Tools & Data Maintenance:**
+  - Export **HTML Report** (self-contained dark/light report with summary cards, inline SVG Top-10 chart, and Top-50 tracks table, opened automatically in the browser)
   - Export full database to **CSV (UTF-8 with BOM)** or **JSON**
   - **Sync from AIMP Music Library** (`IAIMPServiceMusicLibrary`) to import missing metadata and existing ML play counts (keeps `max(local, ML)`)
   - **Signature-Based Relinking & Deduplication:** Automatically tracks moved or modified files (renamed, retagged, download site tags stripped) using canonical tag & filename + duration signatures, counting them together seamlessly during playback, load, or via Tools -> Merge Moved Duplicates
@@ -109,10 +114,12 @@ make AIMP_SDK=/path/to/AIMP_SDK
 
 ## Project Structure
 - `PlayCountPlugin.h/.cpp` — AIMP plugin lifecycle, message hook, player/config/MUI/menu/action/ML/playlist integration
-- `PlayCountDatabase.h/.cpp` — Thread-safe database (`PLDB`/`PLD2`/`PLD3` + `PLH1`), atomic persistence, relink, analytics, CSV/JSON export
-- `PlayCountDialog.h/.cpp` — Dark-themed Win32 statistics dialog with virtual `ListView`, tabs, search, context & tools menus, and double-buffered heatmap host
-- `HeatmapRenderer.h/.cpp` — Native GDI+ 53-week × 7-day daily activity calendar renderer with month/weekday axes, dark date tooltip, and hit-testing
-- `PlayCountOptionsFrame.h/.cpp` — Native AIMP `IAIMPOptionsDialogFrame` settings page
+- `PlayCountDatabase.h/.cpp` — Thread-safe database (`PLDB`/`PLD2`/`PLD3` + `PLH1`), atomic persistence, relink, analytics, smart playlists, CSV/JSON/HTML export
+- `PlayCountDialog.h/.cpp` — Custom borderless GDI+ statistics window with dashboard cards, animated pill tabs, custom-drawn virtual `ListView` & header, date-range filter, smart playlist dialog, context & tools menus, and double-buffered heatmap host
+- `PlayCountTheme.h` — Dark & Light theme palettes, GDI+ rounded rect/icon helpers, and audio format badge styling
+- `HeatmapRenderer.h/.cpp` — Native GDI+ 53-week × 7-day daily activity calendar renderer (Dark & Light themes) with month/weekday axes, tooltip, and hit-testing
+- `LierTagsClient.h/.cpp` — WinHTTP local API client (`http://127.0.0.1:8766/api/import`) for LierTags integration
+- `PlayCountOptionsFrame.h/.cpp` — Native AIMP `IAIMPOptionsDialogFrame` settings page (including UI language and Dark/Light theme)
 - `PlayCountSettings.h` — Settings structure and bounds validation
 - `PlayCountPlugin.def` / `PlayCountPlugin.rc` — DLL export (`AIMPPluginGetHeader`) and Win32 `VERSIONINFO` resource
 - `build_msvc.bat` / `Makefile` — Multi-arch MSVC packager and MinGW build script
